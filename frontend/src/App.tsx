@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./context/ToastContext";
 import {
   KEYS,
@@ -147,6 +148,31 @@ function AppContent() {
   const activeSavedChat = recentChats.find((c) => c.id === activeChatId);
   const isAdmin = staff?.user.role === "admin";
 
+  // Full-screen auth routes (NO sidebar / NO competing top bar!)
+  const isAuthRoute =
+    route === "/auth" ||
+    route === "/login/staff" ||
+    (route.startsWith("/student") && !student) ||
+    (route.startsWith("/staff") && !staff);
+
+  if (isAuthRoute) {
+    const initialMode =
+      route === "/login/staff" || (route.startsWith("/staff") && !staff)
+        ? "staff_login"
+        : "student_login";
+    return (
+      <Suspense fallback={<LoadingSkeleton rows={3} />}>
+        <UnifiedAuthScreen
+          initialMode={initialMode}
+          defaultLanguage={language}
+          onStudentSuccess={() => navigate("/student")}
+          onStaffSuccess={() => navigate("/staff")}
+          onBack={() => navigate("/")}
+        />
+      </Suspense>
+    );
+  }
+
   const renderPage = () => {
     if (route === "/docs") {
       return <PublishedDocsScreen onAskCategory={handleAskCategory} />;
@@ -163,42 +189,9 @@ function AppContent() {
         />
       );
     }
-    if (route === "/auth") {
-      return (
-        <UnifiedAuthScreen
-          initialMode="student_login"
-          defaultLanguage={language}
-          onStudentSuccess={() => navigate("/student")}
-          onStaffSuccess={() => navigate("/staff")}
-          onBack={() => navigate("/")}
-        />
-      );
-    }
-    if (route === "/login/staff") {
-      return (
-        <UnifiedAuthScreen
-          initialMode="staff_login"
-          defaultLanguage={language}
-          onStudentSuccess={() => navigate("/student")}
-          onStaffSuccess={() => navigate("/staff")}
-          onBack={() => navigate("/")}
-        />
-      );
-    }
 
     // Protected Student My Space routes
-    if (route.startsWith("/student")) {
-      if (!student) {
-        return (
-          <UnifiedAuthScreen
-            initialMode="student_login"
-            defaultLanguage={language}
-            onStudentSuccess={() => navigate("/student")}
-            onStaffSuccess={() => navigate("/staff")}
-            onBack={() => navigate("/")}
-          />
-        );
-      }
+    if (route.startsWith("/student") && student) {
       if (route === "/student/scholarships") return <StudentScholarshipsScreen />;
       if (route === "/student/checklists") return <StudentChecklistsScreen />;
       if (route === "/student/requests") return <MyRequestsScreen />;
@@ -219,23 +212,14 @@ function AppContent() {
     }
 
     // Protected Staff / Admin routes
-    if (route.startsWith("/staff")) {
-      if (!staff) {
-        return (
-          <UnifiedAuthScreen
-            initialMode="staff_login"
-            defaultLanguage={language}
-            onStudentSuccess={() => navigate("/student")}
-            onStaffSuccess={() => navigate("/staff")}
-            onBack={() => navigate("/")}
-          />
-        );
-      }
+    if (route.startsWith("/staff") && staff) {
       if (route === "/staff/tickets") return <TicketManagementScreen />;
       if (route === "/staff/documents") return <DocumentsManageScreen isAdmin={isAdmin} />;
       if (route === "/staff/scholarships") return <ScholarshipsManageScreen isAdmin={isAdmin} />;
       if (route === "/staff/faqs") return <FaqsManageScreen isAdmin={isAdmin} />;
-      if (route === "/staff/templates") return <ChecklistTemplatesScreen isAdmin={isAdmin} />;
+      if (route === "/staff/templates") {
+        return <ChecklistTemplatesScreen isAdmin={isAdmin} />;
+      }
       return <StaffDashboardScreen onNavigate={navigate} isAdmin={isAdmin} />;
     }
 
@@ -272,10 +256,12 @@ function AppContent() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <AppContent />
-      </AuthProvider>
-    </ToastProvider>
+    <ThemeProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <AppContent />
+        </AuthProvider>
+      </ToastProvider>
+    </ThemeProvider>
   );
 }

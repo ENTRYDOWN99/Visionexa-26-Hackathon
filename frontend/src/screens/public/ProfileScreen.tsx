@@ -1,5 +1,6 @@
-import { ArrowRight, Globe, LogOut, Shield, User } from "lucide-react";
+import { ArrowRight, Globe, LogOut, Moon, Shield, Sun, User } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
 import { LANGUAGES } from "../../lib/format";
 import { PageHeader } from "../../components/layout/PageHeader";
 import { RoleBadge } from "../../components/ui/Badge";
@@ -17,6 +18,7 @@ export function ProfileScreen({
   onNavigate: (path: string) => void;
 }) {
   const { staff, student, logoutStaff, logoutStudent } = useAuth();
+  const { isDark, setTheme } = useTheme();
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -138,6 +140,46 @@ export function ProfileScreen({
             )}
           </Card>
         )}
+
+        {/* Appearance */}
+        <Card className="space-y-3">
+          <div className="flex items-center gap-2">
+            {isDark ? (
+              <Moon className="h-4 w-4 text-[#14B8A6]" aria-hidden="true" />
+            ) : (
+              <Sun className="h-4 w-4 text-[#EA580C]" aria-hidden="true" />
+            )}
+            <h2 className="text-base font-semibold text-[#0F2A33]">Appearance</h2>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTheme("light")}
+              aria-pressed={!isDark}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                !isDark
+                  ? "border-[#0F766E] bg-[#E6F6F4] text-[#0F2A33]"
+                  : "border-[#E2E8F0] text-[#64748B] hover:bg-slate-100"
+              }`}
+            >
+              <Sun className="h-4 w-4" aria-hidden="true" />
+              <span>Light</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme("dark")}
+              aria-pressed={isDark}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                isDark
+                  ? "border-[#14B8A6] bg-[#1B2B33] text-white"
+                  : "border-[#E2E8F0] text-[#64748B] hover:bg-slate-100"
+              }`}
+            >
+              <Moon className="h-4 w-4" aria-hidden="true" />
+              <span>Dark</span>
+            </button>
+          </div>
+        </Card>
 
         {/* Language preference */}
         <Card className="space-y-3">

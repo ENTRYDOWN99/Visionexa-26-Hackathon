@@ -1,16 +1,7 @@
 import { useState, type FormEvent } from "react";
-import {
-  Check,
-  CheckCircle2,
-  Copy,
-  Eye,
-  EyeOff,
-  GraduationCap,
-  KeyRound,
-  Shield,
-  UserPlus,
-} from "lucide-react";
+import { ArrowLeft, Check, Copy, Eye, EyeOff, GraduationCap, KeyRound, Moon, Sun } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
+import { useTheme } from "../../context/ThemeContext";
 import { useToast } from "../../context/ToastContext";
 import { LANGUAGES } from "../../lib/format";
 import { Button } from "../../components/ui/Button";
@@ -18,63 +9,9 @@ import { Input, Select } from "../../components/ui/Input";
 
 type AuthMode = "student_login" | "student_signup" | "staff_login";
 
-function AuthShell({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="mx-auto my-2 grid max-w-4xl overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_8px_30px_-10px_rgba(15,42,51,0.12)] md:grid-cols-12">
-      {/* Left branded feature panel */}
-      <div className="hidden flex-col justify-between bg-[#0F2A33] p-8 text-white md:col-span-5 md:flex">
-        <div className="space-y-6">
-          <div className="flex items-center gap-2.5">
-            <span className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-[#0F766E] text-white">
-              <GraduationCap className="h-5 w-5" aria-hidden="true" />
-              <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-[#0F2A33] bg-[#EA580C]" />
-            </span>
-            <div>
-              <p className="text-sm font-bold leading-tight">AI Student Assist</p>
-              <p className="text-[11px] text-teal-200/75">Verified Campus Portal</p>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h2 className="text-xl font-bold leading-snug">
-              Trusted answers, scholarships, and support — all in one place.
-            </h2>
-            <p className="text-sm leading-relaxed text-teal-100/80">
-              Built for students, staff, and administrators with strict document verification and privacy by design.
-            </p>
-          </div>
-
-          <ul className="space-y-3 text-xs text-teal-50/90">
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#EA580C]" aria-hidden="true" />
-              <span>Optional My Space with one-time hashed access codes — no forced registration.</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#5EEAD4]" aria-hidden="true" />
-              <span>English, Hindi, Marathi & Hinglish answers grounded in approved college documents.</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#5EEAD4]" aria-hidden="true" />
-              <span>Role-protected Staff & Admin workflows for tickets, FAQs, and draft publishing.</span>
-            </li>
-          </ul>
-        </div>
-
-        <p className="text-[11px] text-teal-200/60">
-          Zero third-party trackers · Private by design
-        </p>
-      </div>
-
-      {/* Right form panel */}
-      <div className="p-5 sm:p-8 md:col-span-7">{children}</div>
-    </div>
-  );
-}
-
+/**
+ * Clean full-viewport authentication page (no competing sidebar or duplicate logos).
+ */
 export function UnifiedAuthScreen({
   initialMode = "student_login",
   defaultLanguage,
@@ -96,6 +33,7 @@ export function UnifiedAuthScreen({
     studentNotice,
   } = useAuth();
   const toast = useToast();
+  const { isDark, toggleTheme } = useTheme();
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [loading, setLoading] = useState(false);
@@ -117,6 +55,8 @@ export function UnifiedAuthScreen({
   const [income, setIncome] = useState("");
   const [issuedCode, setIssuedCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const isStaffTab = mode === "staff_login";
 
   const handleStaffLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -167,7 +107,7 @@ export function UnifiedAuthScreen({
         income_bracket: income.trim() ? Number(income) : null,
       });
       setIssuedCode(res.access_code);
-      toast.success("My Space profile created", "Copy and save your one-time access code.");
+      toast.success("Profile created", "Copy and save your one-time access code.");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -186,217 +126,265 @@ export function UnifiedAuthScreen({
     }
   };
 
-  if (issuedCode) {
-    return (
-      <AuthShell>
-        <div className="space-y-4 py-4">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFF7ED] border border-[#FED7AA] px-3 py-1 text-xs font-semibold text-[#C2410C]">
-            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-            Shown once only
-          </span>
-          <h1 className="text-xl font-bold text-[#0F2A33]">Save your My Space access code</h1>
-          <p className="text-sm text-[#475569] leading-relaxed">
-            Store this code safely. We only save its cryptographic SHA-256 hash, so it cannot be recovered later.
-          </p>
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#FED7AA] bg-[#FFF7ED] px-3.5 py-3">
-            <code className="break-all font-mono text-base font-bold text-[#0F2A33]">
-              {issuedCode}
-            </code>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void copyCode()}
-              iconLeft={copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            >
-              {copied ? "Copied" : "Copy"}
-            </Button>
-          </div>
-          <Button variant="accent" className="w-full" onClick={onStudentSuccess}>
-            I saved my code — Open My Space
-          </Button>
-        </div>
-      </AuthShell>
-    );
-  }
-
   return (
-    <AuthShell>
-      {/* Mode switcher */}
-      <div className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-[#E2E8F0] bg-[#F5F7F8] p-1">
-        {(
-          [
-            ["student_login", "Student Login", KeyRound],
-            ["student_signup", "Sign Up", UserPlus],
-            ["staff_login", "Staff / Admin", Shield],
-          ] as const
-        ).map(([key, label, Icon]) => {
-          const active = mode === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => {
-                setMode(key);
-                setError(null);
-              }}
-              className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-                active
-                  ? "bg-white text-[#0F2A33] shadow-xs ring-1 ring-[#E2E8F0]"
-                  : "text-[#64748B] hover:text-[#0F2A33]"
-              }`}
-            >
-              <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#0F766E]" : ""}`} aria-hidden="true" />
-              <span className="truncate">{label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {(staffNotice && mode === "staff_login") && (
-        <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-[#92400E]">
-          {staffNotice}
+    <div className="flex min-h-dvh flex-col bg-[#F5F7F8]">
+      {/* Minimal top bar */}
+      <header className="flex h-16 items-center justify-between px-4 sm:px-8">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 text-sm font-semibold text-[#0F2A33] cursor-pointer"
+        >
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F2A33] text-white">
+            <GraduationCap className="h-4.5 w-4.5" aria-hidden="true" />
+          </span>
+          <span>Student Assist</span>
+        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-slate-100 cursor-pointer"
+          >
+            {isDark ? <Sun className="h-4 w-4 text-[#FBBF24]" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#475569] hover:bg-slate-200/70 hover:text-[#0F172A] cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Back to chat</span>
+          </button>
         </div>
-      )}
-      {(studentNotice && mode !== "staff_login") && (
-        <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-[#92400E]">
-          {studentNotice}
-        </div>
-      )}
+      </header>
 
-      {mode === "student_login" && (
-        <form onSubmit={handleStudentLogin} className="space-y-4">
-          <div>
-            <h1 className="text-lg font-bold text-[#0F2A33]">Sign in to My Space</h1>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              Enter your saved access code to view your scholarships, checklists, and requests.
-            </p>
-          </div>
-          <Input
-            label="Access code"
-            type="password"
-            required
-            value={accessCode}
-            onChange={(e) => setAccessCode(e.target.value)}
-            placeholder="Paste your one-time access code"
-          />
-          {error && (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
-              {error}
-            </p>
+      {/* Centered single clean card */}
+      <main className="flex flex-1 items-center justify-center px-4 pb-12 pt-4">
+        <div className="w-full max-w-[420px]">
+          {issuedCode ? (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-7 shadow-[0_4px_24px_-8px_rgba(15,42,51,0.08)] space-y-5">
+              <div className="space-y-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FED7AA] bg-[#FFF7ED] px-2.5 py-0.5 text-xs font-semibold text-[#C2410C]">
+                  <KeyRound className="h-3 w-3" aria-hidden="true" />
+                  Shown once
+                </span>
+                <h1 className="text-xl font-semibold tracking-tight text-[#0F2A33]">
+                  Save your access code
+                </h1>
+                <p className="text-sm text-[#64748B] leading-relaxed">
+                  Keep this code somewhere safe. We store only a SHA-256 hash, so it cannot be recovered if lost.
+                </p>
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3">
+                <code className="break-all font-mono text-sm font-semibold text-[#0F2A33]">
+                  {issuedCode}
+                </code>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void copyCode()}
+                  iconLeft={copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                >
+                  {copied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <Button variant="primary" className="w-full" onClick={onStudentSuccess}>
+                Continue to My Space
+              </Button>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-7 shadow-[0_4px_24px_-8px_rgba(15,42,51,0.08)]">
+              <div className="mb-6 text-center">
+                <h1 className="text-xl font-semibold tracking-tight text-[#0F2A33]">
+                  {mode === "student_signup"
+                    ? "Create your My Space"
+                    : isStaffTab
+                      ? "Staff & Admin sign in"
+                      : "Welcome back"}
+                </h1>
+                <p className="mt-1 text-sm text-[#64748B]">
+                  {mode === "student_signup"
+                    ? "No email required — get a one-time access code."
+                    : isStaffTab
+                      ? "Use your institutional account credentials."
+                      : "Sign in to access saved scholarships, checklists & tickets."}
+                </p>
+              </div>
+
+              {/* Clean 2-way Student / Staff switcher */}
+              <div className="mb-6 grid grid-cols-2 rounded-xl bg-[#F1F5F9] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("student_login");
+                    setError(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    !isStaffTab
+                      ? "bg-white text-[#0F2A33] shadow-xs"
+                      : "text-[#64748B] hover:text-[#0F2A33]"
+                  }`}
+                >
+                  Student
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("staff_login");
+                    setError(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    isStaffTab
+                      ? "bg-white text-[#0F2A33] shadow-xs"
+                      : "text-[#64748B] hover:text-[#0F2A33]"
+                  }`}
+                >
+                  Staff / Admin
+                </button>
+              </div>
+
+              {staffNotice && isStaffTab && (
+                <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-[#92400E]">
+                  {staffNotice}
+                </div>
+              )}
+              {studentNotice && !isStaffTab && (
+                <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-[#92400E]">
+                  {studentNotice}
+                </div>
+              )}
+
+              {mode === "student_login" && (
+                <form onSubmit={handleStudentLogin} className="space-y-4">
+                  <Input
+                    label="Access code"
+                    type="password"
+                    required
+                    value={accessCode}
+                    onChange={(e) => setAccessCode(e.target.value)}
+                    placeholder="Enter your saved access code"
+                  />
+                  {error && (
+                    <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                      {error}
+                    </p>
+                  )}
+                  <Button type="submit" variant="primary" className="w-full" loading={loading}>
+                    Sign in
+                  </Button>
+                  <p className="pt-1 text-center text-xs text-[#64748B]">
+                    Don&apos;t have a code?{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("student_signup");
+                        setError(null);
+                      }}
+                      className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Create profile
+                    </button>
+                  </p>
+                </form>
+              )}
+
+              {mode === "student_signup" && (
+                <form onSubmit={handleStudentSignup} className="space-y-3.5">
+                  <Select label="Preferred language" value={lang} onChange={(e) => setLang(e.target.value)}>
+                    {LANGUAGES.filter((l) => l.value !== "hinglish").map((l) => (
+                      <option key={l.value} value={l.value}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input label="Degree (optional)" placeholder="e.g. B.Sc." value={degree} onChange={(e) => setDegree(e.target.value)} />
+                    <Input label="Category (optional)" placeholder="Scholarship match" value={category} onChange={(e) => setCategory(e.target.value)} />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input label="State (optional)" placeholder="e.g. Maharashtra" value={stateName} onChange={(e) => setStateName(e.target.value)} />
+                    <Input label="Income (optional)" type="number" min="0" placeholder="Annual" value={income} onChange={(e) => setIncome(e.target.value)} />
+                  </div>
+                  {error && (
+                    <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                      {error}
+                    </p>
+                  )}
+                  <Button type="submit" variant="primary" className="w-full" loading={loading}>
+                    Create profile & get code
+                  </Button>
+                  <p className="pt-1 text-center text-xs text-[#64748B]">
+                    Already have a code?{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("student_login");
+                        setError(null);
+                      }}
+                      className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                    >
+                      Sign in
+                    </button>
+                  </p>
+                </form>
+              )}
+
+              {mode === "staff_login" && (
+                <form onSubmit={handleStaffLogin} className="space-y-4">
+                  <Input
+                    label="Email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@college.edu"
+                  />
+                  <div className="relative">
+                    <Input
+                      label="Password"
+                      type={showPwd ? "text" : "password"}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
+                      className="pr-11"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPwd((v) => !v)}
+                      aria-label={showPwd ? "Hide password" : "Show password"}
+                      className="absolute right-1.5 top-[32px] flex h-9 w-9 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 cursor-pointer"
+                    >
+                      {showPwd ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                  {error && (
+                    <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                      {error}
+                    </p>
+                  )}
+                  <Button type="submit" variant="navy" className="w-full" loading={loading}>
+                    Sign in
+                  </Button>
+                </form>
+              )}
+            </div>
           )}
-          <Button type="submit" variant="primary" className="w-full" loading={loading}>
-            Sign in
-          </Button>
-          <p className="text-center text-xs text-[#64748B]">
-            New here?{" "}
-            <button
-              type="button"
-              onClick={() => {
-                setMode("student_signup");
-                setError(null);
-              }}
-              className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
-            >
-              Create free My Space profile
-            </button>
+
+          <p className="mt-5 text-center text-xs text-[#94A3B8]">
+            You can always use Help Chat anonymously without signing in.
           </p>
-        </form>
-      )}
-
-      {mode === "student_signup" && (
-        <form onSubmit={handleStudentSignup} className="space-y-3.5">
-          <div>
-            <h1 className="text-lg font-bold text-[#0F2A33]">Create opt-in profile</h1>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              Optional details help match eligible scholarships. No email or password required.
-            </p>
-          </div>
-          <Select label="Preferred language" value={lang} onChange={(e) => setLang(e.target.value)}>
-            {LANGUAGES.filter((l) => l.value !== "hinglish").map((l) => (
-              <option key={l.value} value={l.value}>
-                {l.label}
-              </option>
-            ))}
-          </Select>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Input label="Degree level (optional)" placeholder="e.g. UG, B.Sc." value={degree} onChange={(e) => setDegree(e.target.value)} />
-            <Input label="Category (optional)" placeholder="For scholarship matching" value={category} onChange={(e) => setCategory(e.target.value)} />
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Input label="State (optional)" placeholder="e.g. Maharashtra" value={stateName} onChange={(e) => setStateName(e.target.value)} />
-            <Input label="Annual income (optional)" type="number" min="0" placeholder="Optional cap match" value={income} onChange={(e) => setIncome(e.target.value)} />
-          </div>
-          {error && (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
-              {error}
-            </p>
-          )}
-          <Button type="submit" variant="accent" className="w-full" loading={loading}>
-            Generate one-time access code
-          </Button>
-        </form>
-      )}
-
-      {mode === "staff_login" && (
-        <form onSubmit={handleStaffLogin} className="space-y-4">
-          <div>
-            <h1 className="text-lg font-bold text-[#0F2A33]">Staff & Administrator Sign In</h1>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              Use your institutional account to triage tickets, verify FAQs, and manage documents.
-            </p>
-          </div>
-          <Input
-            label="Institutional email"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="staff@college.edu"
-          />
-          <div className="relative">
-            <Input
-              label="Password"
-              type={showPwd ? "text" : "password"}
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter password"
-              className="pr-11"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPwd((v) => !v)}
-              aria-label={showPwd ? "Hide password" : "Show password"}
-              className="absolute right-1.5 top-[32px] flex h-9 w-9 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 cursor-pointer"
-            >
-              {showPwd ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
-            </button>
-          </div>
-          {error && (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
-              {error}
-            </p>
-          )}
-          <Button type="submit" variant="navy" className="w-full" loading={loading}>
-            Sign in to console
-          </Button>
-        </form>
-      )}
-
-      <button
-        type="button"
-        onClick={onBack}
-        className="mt-4 w-full text-center text-xs font-medium text-[#64748B] hover:text-[#0F2A33] cursor-pointer"
-      >
-        ← Continue anonymously to Help Chat
-      </button>
-    </AuthShell>
+        </div>
+      </main>
+    </div>
   );
 }
 
-// Re-export wrappers for direct route usage
 export function StaffLoginScreen({
   onSuccess,
   onBack,

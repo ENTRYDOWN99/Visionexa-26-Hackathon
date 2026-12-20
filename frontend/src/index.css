@@ -60,6 +60,192 @@
   }
 }
 
+/* ================================================================
+   DARK MODE — cohesive Slate-Teal dark surfaces across all screens
+   ================================================================ */
+html.dark {
+  background-color: #0b1317;
+  color: #e6eef1;
+}
+
+html.dark body {
+  background-color: #0b1317;
+  color: #e6eef1;
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/90,
+html.dark .bg-white\/95 {
+  background-color: #131f25;
+}
+
+html.dark .bg-\[\#F5F7F8\],
+html.dark .bg-\[\#F8FAFC\],
+html.dark .bg-\[\#F8FAFC\]\/95 {
+  background-color: #0d161b;
+}
+
+html.dark .bg-\[\#F1F5F9\],
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/70,
+html.dark .bg-slate-200\/60,
+html.dark .bg-slate-200\/80 {
+  background-color: #1b2b33;
+}
+
+html.dark .bg-slate-200 {
+  background-color: #233640;
+}
+
+html.dark .bg-\[\#E6F6F4\],
+html.dark .bg-\[\#E6F6F4\]\/80,
+html.dark .bg-\[\#E6F6F4\]\/60,
+html.dark .bg-\[\#E6F6F4\]\/45,
+html.dark .bg-\[\#E6F6F4\]\/40,
+html.dark .bg-\[\#E6F6F4\]\/35,
+html.dark .bg-\[\#F0FDFA\] {
+  background-color: rgba(20, 184, 166, 0.14);
+}
+
+html.dark .bg-\[\#FFF7ED\] {
+  background-color: rgba(234, 88, 12, 0.15);
+}
+
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/70 {
+  background-color: rgba(217, 119, 6, 0.14);
+}
+
+html.dark .bg-emerald-50 {
+  background-color: rgba(21, 128, 61, 0.16);
+}
+
+html.dark .bg-red-50,
+html.dark .bg-red-50\/70,
+html.dark .bg-red-50\/30,
+html.dark .bg-red-50\/40 {
+  background-color: rgba(220, 38, 38, 0.14);
+}
+
+html.dark .border-\[\#E2E8F0\],
+html.dark .border-\[\#E2E8F0\]\/80,
+html.dark .border-slate-200,
+html.dark .divide-\[\#E2E8F0\] > :not(:first-child) {
+  border-color: #23333c;
+}
+
+html.dark .border-\[\#CBD5E1\] {
+  border-color: #2f434e;
+}
+
+html.dark .border-\[\#99F6E4\] {
+  border-color: rgba(45, 212, 191, 0.35);
+}
+
+html.dark .border-\[\#FED7AA\] {
+  border-color: rgba(251, 146, 60, 0.4);
+}
+
+html.dark .border-amber-200,
+html.dark .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+html.dark .border-emerald-200,
+html.dark .border-emerald-300 {
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+html.dark .border-red-200,
+html.dark .border-red-300 {
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+html.dark .text-\[\#0F172A\],
+html.dark .text-\[\#0F2A33\],
+html.dark .text-\[\#1E293B\] {
+  color: #edf4f6;
+}
+
+html.dark .text-\[\#334155\],
+html.dark .text-\[\#475569\],
+html.dark .text-slate-700 {
+  color: #b7c8d0;
+}
+
+html.dark .text-\[\#64748B\],
+html.dark .text-\[\#94A3B8\] {
+  color: #849ca6;
+}
+
+html.dark .text-\[\#0F766E\] {
+  color: #2dd4bf;
+}
+
+html.dark .text-\[\#C2410C\] {
+  color: #fb923c;
+}
+
+html.dark .text-\[\#92400E\],
+html.dark .text-\[\#B45309\] {
+  color: #fbbf24;
+}
+
+html.dark .text-\[\#15803D\],
+html.dark .text-\[\#14532D\] {
+  color: #4ade80;
+}
+
+html.dark .text-\[\#DC2626\],
+html.dark .text-\[\#991B1B\],
+html.dark .text-\[\#7F1D1D\] {
+  color: #f87171;
+}
+
+html.dark input,
+html.dark textarea,
+html.dark select {
+  background-color: #0e181e;
+  color: #edf4f6;
+  border-color: #2f434e;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #657f8a;
+}
+
+html.dark select option {
+  background-color: #131f25;
+  color: #edf4f6;
+}
+
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-100\/70:hover,
+html.dark .hover\:bg-slate-200\/60:hover,
+html.dark .hover\:bg-slate-200\/50:hover,
+html.dark .hover\:bg-slate-200\/70:hover,
+html.dark .hover\:bg-white:hover {
+  background-color: #1c2d35;
+}
+
+html.dark .from-\[\#F5F7F8\],
+html.dark .via-\[\#F5F7F8\]\/95 {
+  --tw-gradient-from: #0b1317;
+  --tw-gradient-via: rgba(11, 19, 23, 0.94);
+}
+
+html.dark .card-interactive:hover {
+  border-color: rgba(45, 212, 191, 0.45);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.55);
+}
+
+html.dark .surface-elevated {
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* Smooth motion helpers */
 @keyframes fadeSlideUp {
   from {
     opacity: 0;
@@ -135,17 +321,9 @@
   background-color: #cbd5e1;
   border-radius: 9999px;
 }
+html.dark .thin-scroll::-webkit-scrollbar-thumb {
+  background-color: #2c404a;
+}
 .thin-scroll::-webkit-scrollbar-thumb:hover {
   background-color: #94a3b8;
-}
-
-.dark-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-.dark-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.dark-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.18);
-  border-radius: 9999px;
 }
