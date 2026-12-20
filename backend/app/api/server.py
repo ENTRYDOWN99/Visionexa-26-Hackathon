@@ -17,6 +17,13 @@ from app.api.routes_admin import router as admin_router
 from app.api.routes_public import router as public_router
 from app.api.routes_student import router as student_router
 from app.config import Settings, get_settings
+from app.core.doc_workflow import (
+    CanaryBlockedError,
+    IngestBusyError,
+    IntegrityMismatchError,
+    WorkflowError,
+    recover_stale_jobs,
+)
 from app.core.embeddings import Embedder, create_embedder
 from app.core.ingest import IngestError
 from app.core.safety import InputValidationError
@@ -56,6 +63,11 @@ def create_app(
     app.state.session_factory = sessionmaker(
         bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
     )
+    with app.state.session_factory() as _startup_session:
+        recovered = recover_stale_jobs(_startup_session)
+    app.state.recovered_stale_jobs = recovered
+    ok_state, missing_state = store.check_state_field_coverage()
+    app.state.chroma_missing_state_count = missing_state if not ok_state else 0
     app.state.vectorstore = store
     app.state.embedder = emb
     app.state.jwt_secret = resolve_jwt_secret(cfg)
@@ -119,6 +131,22 @@ def create_app(
     @app.exception_handler(IngestError)
     async def ingest_exc_handler(_req: Request, exc: IngestError):
         return _error_response(status.HTTP_400_BAD_REQUEST, "ingest_error", str(exc))
+
+    @app.exception_handler(IngestBusyError)
+    async def busy_exc_handler(_req: Request, exc: IngestBusyError):
+        return _error_response(status.HTTP_409_CONFLICT, "ingest_busy", str(exc))
+
+    @app.exception_handler(CanaryBlockedError)
+    async def canary_exc_handler(_req: Request, exc: CanaryBlockedError):
+        return _error_response(status.HTTP_409_CONFLICT, "canary_blocked", str(exc))
+
+    @app.exception_handler(IntegrityMismatchError)
+    async def integrity_exc_handler(_req: Request, exc: IntegrityMismatchError):
+        return _error_response(status.HTTP_409_CONFLICT, "integrity_mismatch", str(exc))
+
+    @app.exception_handler(WorkflowError)
+    async def workflow_exc_handler(_req: Request, exc: WorkflowError):
+        return _error_response(status.HTTP_400_BAD_REQUEST, "workflow_error", str(exc))
 
     @app.exception_handler(InvalidTransitionError)
     async def transition_exc_handler(_req: Request, exc: InvalidTransitionError):

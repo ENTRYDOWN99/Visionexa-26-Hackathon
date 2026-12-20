@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+import pdfplumber
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from sqlalchemy import delete, select
@@ -46,9 +47,87 @@ CHUNK_SIZE_CHARS = 1000
 CHUNK_OVERLAP_CHARS = 150
 
 _HEADING_PREFIX_RE = re.compile(
-    r"^(title of paper\s*[:\-]|module\s+\d+|section\s+\d+|chapter\s+\d+|\d+\.\s+[A-Z]|unit\s+\d+)",
+    r"^(title of paper\s*[:\-]?|module\s+\d+|section\s+\d+|chapter\s+\d+|\d+\.\s+[A-Z]|unit\s+\d+)",
     re.IGNORECASE,
 )
+
+# Patterns indicating a page begins mid-list / mid-table as a continuation of the previous page.
+_CONTINUATION_START_RE = re.compile(
+    r"^(Q\s*[2-9]\d*\.|\([b-z]\)|[b-z]\.\s+|continued\b)",
+    re.IGNORECASE,
+)
+
+
+def _format_markdown_table(raw_table: list[list[str | None]]) -> str:
+    """Convert a pdfplumber extracted table into a compact Markdown table."""
+    cleaned_rows: list[list[str]] = []
+    for row in raw_table:
+        cells = [" ".join((c or "").split()) for c in row]
+        if any(cells):
+            cleaned_rows.append(cells)
+    if len(cleaned_rows) < 3:
+        return ""
+    max_cols = max(len(r) for r in cleaned_rows)
+    if max_cols < 4:
+        return ""
+
+    # Normalize row widths and drop columns that are empty in every row.
+    padded = [r + [""] * (max_cols - len(r)) for r in cleaned_rows]
+    keep_cols = [idx for idx in range(max_cols) if any(r[idx] for r in padded)]
+    if len(keep_cols) < 4:
+        return ""
+
+    norm = [[r[idx] for idx in keep_cols] for r in padded]
+    # Only convert true compact data grids (not prose syllabus pages wrapped in box borders).
+    non_empty_cells = [cell for row in norm for cell in row if cell]
+    if not non_empty_cells:
+        return ""
+    avg_cell_len = sum(len(c) for c in non_empty_cells) / len(non_empty_cells)
+    if avg_cell_len > 45:
+        return ""
+
+    lines = ["| " + " | ".join(norm[0]) + " |"]
+    lines.append("| " + " | ".join("---" for _ in keep_cols) + " |")
+    for row in norm[1:]:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _extract_tables_markdown(data: bytes) -> dict[int, tuple[str, list[str]]]:
+    """Extract compact structured data-grid tables per 1-based page using pdfplumber.
+
+    Returns ``{page_num: (outside_table_text, [markdown_table, ...])}`` so the caller
+    REPLACES flattened table text instead of duplicating it.
+    """
+    tables_by_page: dict[int, tuple[str, list[str]]] = {}
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for page_num, page in enumerate(pdf.pages, start=1):
+                found = page.find_tables() or []
+                formatted: list[str] = []
+                bboxes: list[tuple[float, float, float, float]] = []
+                for tbl in found:
+                    md = _format_markdown_table(tbl.extract() or [])
+                    if md:
+                        formatted.append(md)
+                        bboxes.append(tbl.bbox)
+                if formatted:
+                    def _outside_tables(obj: dict[str, Any]) -> bool:
+                        if "top" not in obj or "bottom" not in obj:
+                            return True
+                        cy = (obj["top"] + obj["bottom"]) / 2.0
+                        cx = (obj["x0"] + obj["x1"]) / 2.0
+                        return not any(
+                            b[0] <= cx <= b[2] and b[1] <= cy <= b[3]
+                            for b in bboxes
+                        )
+
+                    outside = (page.filter(_outside_tables).extract_text() or "").strip()
+                    tables_by_page[page_num] = (outside, formatted)
+    except Exception:
+        # Fail soft: if pdfplumber cannot inspect tables, fall back cleanly to pypdf text.
+        return {}
+    return tables_by_page
 
 
 class IngestError(RuntimeError):
@@ -128,6 +207,24 @@ def _detect_heading(page_text: str) -> str:
     return ""
 
 
+def compute_chunk_hash(text: str, embed_model: str) -> str:
+    """Hash exact embedded text plus embedding model name for safe vector reuse."""
+    payload = f"{embed_model}\x00{text}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def extract_page_hashes(data: bytes) -> dict[str, str]:
+    """Compute SHA-256 hash of each page's normalized text (1-based page keys)."""
+    reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted:
+        raise IngestError("Encrypted PDFs are rejected.")
+    hashes: dict[str, str] = {}
+    for page_num, page in enumerate(reader.pages, start=1):
+        txt = " ".join((page.extract_text() or "").split())
+        hashes[str(page_num)] = compute_sha256(txt.encode("utf-8"))
+    return hashes
+
+
 def _split_pages_into_chunks(
     data: bytes,
     doc_id: str,
@@ -159,6 +256,11 @@ def _split_pages_into_chunks(
     prepared: list[PreparedChunk] = []
     scanned_pages: list[int] = []
     chunk_index = 0
+    tables_by_page = _extract_tables_markdown(data)
+
+    prev_tail = ""
+    prev_paper_heading = ""
+    prev_compact_len = 0
 
     for page_num, page in enumerate(reader.pages, start=1):
         try:
@@ -167,17 +269,50 @@ def _split_pages_into_chunks(
             raise IngestError(f"Failed extracting text from '{filename}' page {page_num}: {exc}") from exc
 
         compact_len = len("".join(raw_text.split()))
-        if compact_len < MIN_TEXT_CHARS_PER_PAGE:
+        non_empty_lines = [" ".join(ln.split()) for ln in raw_text.splitlines() if ln.strip()]
+        first_line = non_empty_lines[0] if non_empty_lines else ""
+
+        # Detect genuine cross-page continuation (e.g., Q2./Q3. continuing a split table from p. N-1).
+        is_continuation = (
+            page_num >= 2
+            and prev_compact_len >= MIN_TEXT_CHARS_PER_PAGE
+            and bool(first_line)
+            and bool(_CONTINUATION_START_RE.match(first_line))
+        )
+
+        if compact_len < MIN_TEXT_CHARS_PER_PAGE and not is_continuation:
             scanned_pages.append(page_num)
             if compact_len == 0:
+                prev_compact_len = 0
+                prev_tail = ""
                 continue
 
-        heading = _detect_heading(raw_text)
+        # Track document-level paper/section heading across pages.
+        detected_heading = _detect_heading(raw_text)
+        paper_heading_match = next(
+            (ln for ln in non_empty_lines[:10] if ln.lower().startswith("title of paper")),
+            "",
+        )
+        if paper_heading_match:
+            prev_paper_heading = paper_heading_match
+        heading = (
+            f"{prev_paper_heading} (continued)"
+            if is_continuation and prev_paper_heading
+            else (detected_heading or prev_paper_heading)
+        )
         prefix = f"[{doc_title} | {heading}]\n" if heading and heading != doc_title else f"[{doc_title}]\n"
 
-        # Never cross a page boundary: split each page independently.
-        # Reserve space for prefix so the embedded chunk stays near CHUNK_SIZE_CHARS.
-        page_chunks = splitter.split_text(raw_text.strip())
+        page_body = raw_text.strip()
+        if page_num in tables_by_page:
+            outside_text, md_tables = tables_by_page[page_num]
+            md_block = "\n\n".join(md_tables)
+            page_body = f"{outside_text}\n\n{md_block}".strip() if outside_text else md_block
+
+        if is_continuation and prev_tail:
+            page_body = f"[Continued from page {page_num - 1}]\n{prev_tail}\n---\n{page_body}"
+
+        # Never cross an arbitrary page boundary (continuation carries only the tail context).
+        page_chunks = splitter.split_text(page_body)
         for piece in page_chunks:
             body = piece.strip()
             if not body:
@@ -194,6 +329,10 @@ def _split_pages_into_chunks(
                 )
             )
             chunk_index += 1
+
+        prev_compact_len = compact_len
+        tail_lines = non_empty_lines[-5:]
+        prev_tail = "\n".join(tail_lines)[-320:]
 
     return prepared, scanned_pages
 
@@ -319,6 +458,10 @@ def ingest_pdf(
             "category": category,
             "language": language,
             "content_hash": content_hash,
+            "chunk_hash": compute_chunk_hash(c.text, embedder.model_name),
+            "embed_model": embedder.model_name,
+            "state": "active",
+            "published_at": now,
             "uploaded_at": now,
             "flagged": c.flagged,
         }
@@ -346,6 +489,7 @@ def ingest_pdf(
             uploaded_by=uploaded_by,
             uploaded_at=now,
             updated_at=now,
+            published_at=now,
         )
         session.add(doc_row)
     else:
@@ -357,6 +501,7 @@ def ingest_pdf(
         existing.content_hash = content_hash
         existing.uploaded_by = uploaded_by
         existing.updated_at = now
+        existing.published_at = now
 
     for c in prepared_chunks:
         session.add(
@@ -368,6 +513,8 @@ def ingest_pdf(
                 chunk_index=c.chunk_index,
                 text=c.text,
                 flagged=c.flagged,
+                content_hash=compute_chunk_hash(c.text, embedder.model_name),
+                embed_model=embedder.model_name,
             )
         )
     session.commit()

@@ -22,11 +22,26 @@ def test_default_settings_are_lite_and_offline() -> None:
     assert cfg.max_concurrent_generations == 1
     assert cfg.translation_mode == "off"
     assert cfg.ui_language_list == ["en", "hi", "mr"]
+    assert cfg.sample_pdf_path == (
+        "tests/sample_pdfs/6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf"
+    )
+
+
+def test_require_sample_pdf_path_fails_clearly_when_missing(tmp_path: Path) -> None:
+    missing = tmp_path / "does_not_exist.pdf"
+    cfg = Settings(_env_file=None, sample_pdf_path=str(missing))
+    with pytest.raises(FileNotFoundError, match="SAMPLE_PDF_PATH"):
+        cfg.require_sample_pdf_path()
 
 
 def test_top_k_use_cannot_exceed_top_k_retrieve() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, top_k_retrieve=3, top_k_use=5)
+
+
+def test_max_distance_must_be_ge_confident_distance() -> None:
+    with pytest.raises(ValidationError, match="MAX_DISTANCE"):
+        Settings(_env_file=None, confident_distance=0.50, max_distance=0.40)
 
 
 def test_empty_embed_model_is_rejected() -> None:

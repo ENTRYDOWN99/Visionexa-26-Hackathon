@@ -167,6 +167,79 @@ class LlamaCppLLMClient:
         self._llm = None
 
 
+class GeminiLLMClient:
+    """Google AI Studio Gemini REST adapter using stdlib ``urllib`` (optional, cloud)."""
+
+    def __init__(self, model_name: str, api_key: str) -> None:
+        if not model_name.strip():
+            raise LLMBackendError("LLM_MODEL must be set when LLM_BACKEND=gemini (e.g. gemini-2.5-flash).")
+        if not api_key.strip():
+            raise LLMBackendError("GEMINI_API_KEY must be set in .env when LLM_BACKEND=gemini.")
+        self._model_name = model_name.strip()
+        self._api_key = api_key.strip()
+
+    @property
+    def backend_name(self) -> str:
+        return "gemini"
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def generate(self, system_prompt: str, user_prompt: str, timeout_s: int) -> LLMResponse:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self._model_name}:generateContent"
+        )
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json"},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": self._api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                body = json.loads(exc.read().decode("utf-8", errors="replace"))
+                detail = str((body.get("error") or {}).get("message") or "").strip()
+            except Exception:
+                detail = ""
+            if self._api_key and self._api_key in detail:
+                detail = detail.replace(self._api_key, "<REDACTED>")
+            msg = f"Gemini API HTTP {exc.code}" + (f": {detail}" if detail else "")
+            raise LLMBackendError(msg) from exc
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise LLMBackendError(f"Gemini generation failed: {exc}") from exc
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise LLMBackendError("Gemini returned no candidates.")
+        parts = ((candidates[0].get("content") or {}).get("parts")) or []
+        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+        if not text:
+            raise LLMBackendError("Gemini returned an empty response.")
+        usage = data.get("usageMetadata") or {}
+        return LLMResponse(
+            text=text,
+            tokens_in=int(usage.get("promptTokenCount") or 0),
+            tokens_out=int(usage.get("candidatesTokenCount") or 0),
+        )
+
+    def unload(self) -> None:
+        return None
+
+
 def create_llm_client(settings: Settings | None = None) -> LLMClient:
     """Instantiate the configured LLM client without loading model weights."""
     cfg = settings or get_settings()
@@ -176,4 +249,6 @@ def create_llm_client(settings: Settings | None = None) -> LLMClient:
         return OllamaLLMClient(model_name=cfg.llm_model)
     if cfg.llm_backend == "llama_cpp":
         return LlamaCppLLMClient(model_path=cfg.llm_model)
+    if cfg.llm_backend == "gemini":
+        return GeminiLLMClient(model_name=cfg.llm_model, api_key=cfg.gemini_api_key)
     raise LLMBackendError(f"Unsupported LLM_BACKEND: {cfg.llm_backend!r}.")

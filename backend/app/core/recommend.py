@@ -337,7 +337,7 @@ def retrieve_resources_or_support(
     hits = vectorstore.query(
         query_embedding=vec,
         n_results=top_k,
-        where={"category": category},
+        where={"$and": [{"state": "active"}, {"category": category}]},
     )
     return [
         {

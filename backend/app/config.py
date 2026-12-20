@@ -11,7 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProfileType = Literal["lite", "lite_plus", "standard"]
 EmbedBackendType = Literal["sentence_transformers", "ollama", "llama_cpp"]
-LLMBackendType = Literal["none", "llama_cpp", "ollama"]
+LLMBackendType = Literal["none", "llama_cpp", "ollama", "gemini"]
 TranslationModeType = Literal["off", "pivot", "hybrid"]
 
 # backend/ directory (two levels up from backend/app/config.py)
@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     # Optional LLM (lite_plus / standard only)
     llm_backend: LLMBackendType = "none"
     llm_model: str = ""
+    gemini_api_key: str = ""
     llm_ram_budget_gb: float = Field(default=3.0, gt=0)
     generation_timeout_s: int = Field(default=60, ge=5, le=600)
     max_concurrent_generations: int = Field(default=1, ge=1, le=1)
@@ -53,8 +54,9 @@ class Settings(BaseSettings):
     translation_mode: TranslationModeType = "off"
 
     # Retrieval
-    # PLACEHOLDER: must be tuned from the golden set (Milestone 5), never kept blindly.
-    max_distance: float = Field(default=0.45, gt=0.0, le=2.0)
+    # PROVISIONAL: tuned from real-PDF bge-m3 eval; re-tune as corpus grows.
+    confident_distance: float = Field(default=0.4604, gt=0.0, le=2.0)
+    max_distance: float = Field(default=0.4948, gt=0.0, le=2.0)
     top_k_retrieve: int = Field(default=8, ge=1, le=50)
     top_k_use: int = Field(default=5, ge=1, le=20)
 
@@ -84,6 +86,16 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     api_rate_limit_per_min: int = Field(default=60, ge=1, le=1000)
 
+    # Daily-update document workflow
+    change_warn_percent: float = Field(default=30.0, ge=1.0, le=500.0)
+    canary_max_fail: int = Field(default=2, ge=0, le=15)
+    version_retention: int = Field(default=30, ge=0, le=500)
+
+    # Sole test PDF used by scripts, evaluation runners, benchmarks, and canary checks.
+    sample_pdf_path: str = (
+        "tests/sample_pdfs/6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf"
+    )
+
     @field_validator("embed_model")
     @classmethod
     def validate_embed_model_non_empty(cls, value: str) -> str:
@@ -91,6 +103,14 @@ class Settings(BaseSettings):
         if not stripped:
             raise ValueError("EMBED_MODEL must not be empty.")
         return stripped
+
+    @field_validator("max_distance")
+    @classmethod
+    def validate_max_distance_ge_confident(cls, value: float, info) -> float:
+        confident = info.data.get("confident_distance")
+        if confident is not None and value < confident:
+            raise ValueError("MAX_DISTANCE must be greater than or equal to CONFIDENT_DISTANCE.")
+        return value
 
     @field_validator("top_k_use")
     @classmethod
@@ -128,6 +148,22 @@ class Settings(BaseSettings):
     def uploads_dir(self) -> Path:
         """Return the directory where uploaded PDFs are stored."""
         return (BACKEND_DIR / "data" / "uploads").resolve()
+
+    @property
+    def resolved_sample_pdf_path(self) -> Path:
+        """Resolve SAMPLE_PDF_PATH relative to backend/ (does not check existence)."""
+        raw = Path(self.sample_pdf_path)
+        return raw if raw.is_absolute() else (BACKEND_DIR / raw).resolve()
+
+    def require_sample_pdf_path(self) -> Path:
+        """Return resolved SAMPLE_PDF_PATH or raise a clear FileNotFoundError if missing."""
+        pdf_path = self.resolved_sample_pdf_path
+        if not pdf_path.is_file():
+            raise FileNotFoundError(
+                f"Configured SAMPLE_PDF_PATH not found: {pdf_path}. "
+                "Place the test PDF at that path or update SAMPLE_PDF_PATH in .env."
+            )
+        return pdf_path
 
 
 @lru_cache(maxsize=1)

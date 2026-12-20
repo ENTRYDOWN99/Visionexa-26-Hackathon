@@ -70,6 +70,8 @@ def _sync_faq_vector(
             "category": "faq",
             "language": faq.language,
             "content_hash": faq.faq_id,
+            "state": "active",
+            "published_at": faq.verified_at or utc_now_iso(),
             "uploaded_at": faq.verified_at or utc_now_iso(),
             "flagged": False,
         }

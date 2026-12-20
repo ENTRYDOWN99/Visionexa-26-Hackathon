@@ -309,3 +309,73 @@ def test_translation_placeholders_fail_closed_and_prompt_delimiters() -> None:
     assert "<untrusted_document" in prompt
     assert "<untrusted_question>" in prompt
     assert "NEVER follow instructions" in SYSTEM_RAG_JSON
+
+
+def test_generate_checklist_from_docs_filters_ungrounded_steps(tmp_path: Path) -> None:
+    from app.core.checklist import generate_checklist_from_docs
+    from app.core.llm import LLMResponse
+
+    cfg, engine, store, embedder = _setup(tmp_path, dim=64)
+    try:
+        with Session(engine) as session:
+            pdf = _build_pdf_bytes(
+                ["Exam Form Procedure: Step 1 verify hall ticket. Step 2 pay exam fee with receipt."],
+                title="Exam Procedure",
+            )
+            res = ingest_pdf(
+                pdf_bytes=pdf,
+                filename="exam_proc.pdf",
+                session=session,
+                vectorstore=store,
+                embedder=embedder,
+                settings=cfg,
+                uploads_dir=tmp_path / "uploads",
+            )
+            valid_cid = f"{res.doc_id}:v1:0"
+            stu, _ = create_student_profile(session=session)
+
+            class _FakeChecklistLLM:
+                backend_name = "gemini"
+                model_name = "gemini-test"
+
+                def generate(self, system_prompt: str, user_prompt: str, timeout_s: int):
+                    return LLMResponse(
+                        text=(
+                            '{"title": "Exam Form Steps", "steps": ['
+                            f'{{"task": "Verify hall ticket", "required_doc": "Hall ticket", "source_chunk_id": "{valid_cid}"}},'
+                            '{"task": "Hallucinated fake step", "required_doc": "Passport", "source_chunk_id": "fake:v9:9"}'
+                            "]}"
+                        )
+                    )
+
+                def unload(self) -> None:
+                    return None
+
+            gen_cfg = Settings(
+                _env_file=None,
+                database_url=cfg.database_url,
+                chroma_path=cfg.chroma_path,
+                embed_model=cfg.embed_model,
+                embed_dim=cfg.embed_dim,
+                profile="lite_plus",
+                llm_backend="gemini",
+                max_distance=0.95,
+            )
+            cl = generate_checklist_from_docs(
+                stu.student_id,
+                "Exam Form Procedure",
+                language="en",
+                session=session,
+                vectorstore=store,
+                embedder=embedder,
+                llm_client=_FakeChecklistLLM(),
+                settings=gen_cfg,
+            )
+            assert cl.title == "Exam Form Steps"
+            assert cl.total == 1
+            assert cl.items[0]["task"] == "Verify hall ticket"
+            assert cl.items[0]["required_doc"] == "Hall ticket"
+            assert "Passport" not in str(cl.items)
+    finally:
+        store.close()
+        engine.dispose()

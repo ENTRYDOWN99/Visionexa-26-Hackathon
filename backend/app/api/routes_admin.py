@@ -17,6 +17,15 @@ from app.core.dashboard import (
     list_faq_entries,
     verify_faq_entry,
 )
+from app.core.doc_workflow import (
+    delete_version,
+    get_job,
+    list_versions,
+    preview_draft,
+    publish_draft,
+    restore_version,
+    submit_draft_upload,
+)
 from app.core.ingest import delete_document, ingest_pdf
 from app.core.recommend import create_scholarship, list_all_scholarships, verify_scholarship
 from app.core.tickets import list_staff_tickets, staff_update_ticket
@@ -142,6 +151,133 @@ def remove_document(
         vectorstore=request.app.state.vectorstore,
         settings=request.app.state.settings,
     )
+
+
+@router.post("/documents/draft", status_code=status.HTTP_202_ACCEPTED)
+async def upload_draft_document(
+    request: Request,
+    file: UploadFile = File(...),
+    category: str = Form("general"),
+    language: str = Form("en"),
+    doc_id: str | None = Form(None),
+    principal: AuthPrincipal = Depends(_admin_only),
+) -> dict:
+    raw = await file.read()
+    sub = submit_draft_upload(
+        pdf_bytes=raw,
+        filename=file.filename or "upload.pdf",
+        category=category,
+        language=language,
+        doc_id=doc_id or None,
+        uploaded_by=principal.email or principal.sub,
+        session_factory=request.app.state.session_factory,
+        vectorstore=request.app.state.vectorstore,
+        embedder=request.app.state.embedder,
+        settings=request.app.state.settings,
+        run_async=True,
+        wait_for_lock=False,
+    )
+    return asdict(sub)
+
+
+@router.get("/documents/jobs/{job_id}")
+def get_draft_job(
+    job_id: str,
+    _principal: AuthPrincipal = Depends(_admin_only),
+    session: Session = Depends(_get_session),
+) -> dict:
+    job = get_job(job_id, session=session)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingest job not found.")
+    return job
+
+
+@router.get("/documents/{doc_id}/versions")
+def get_document_versions(
+    doc_id: str,
+    _principal: AuthPrincipal = Depends(_admin_only),
+    session: Session = Depends(_get_session),
+) -> list[dict]:
+    return list_versions(doc_id, session=session)
+
+
+@router.post("/documents/{doc_id}/versions/{version}/preview")
+def preview_document_draft(
+    doc_id: str,
+    version: int,
+    payload: dict,
+    request: Request,
+    _principal: AuthPrincipal = Depends(_admin_only),
+) -> list[dict]:
+    question = str(payload.get("question", "")).strip()
+    if not question:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="question is required.")
+    return preview_draft(
+        doc_id,
+        version,
+        question,
+        vectorstore=request.app.state.vectorstore,
+        embedder=request.app.state.embedder,
+    )
+
+
+@router.post("/documents/{doc_id}/versions/{version}/publish")
+def publish_document_draft(
+    doc_id: str,
+    version: int,
+    payload: dict,
+    request: Request,
+    principal: AuthPrincipal = Depends(_admin_only),
+    session: Session = Depends(_get_session),
+) -> dict:
+    return publish_draft(
+        doc_id,
+        version,
+        actor=principal.email or principal.sub,
+        override_canary=bool(payload.get("override_canary", False)),
+        override_reason=str(payload.get("override_reason", "")),
+        session=session,
+        vectorstore=request.app.state.vectorstore,
+        settings=request.app.state.settings,
+    )
+
+
+@router.post("/documents/{doc_id}/versions/{version}/restore")
+def restore_document_version(
+    doc_id: str,
+    version: int,
+    request: Request,
+    principal: AuthPrincipal = Depends(_admin_only),
+) -> dict:
+    return restore_version(
+        doc_id,
+        version,
+        actor=principal.email or principal.sub,
+        session_factory=request.app.state.session_factory,
+        vectorstore=request.app.state.vectorstore,
+        embedder=request.app.state.embedder,
+        settings=request.app.state.settings,
+    )
+
+
+@router.delete("/documents/{doc_id}/versions/{version}")
+def delete_document_version(
+    doc_id: str,
+    version: int,
+    request: Request,
+    principal: AuthPrincipal = Depends(_admin_only),
+    session: Session = Depends(_get_session),
+) -> dict:
+    ok = delete_version(
+        doc_id,
+        version,
+        actor=principal.email or principal.sub,
+        session=session,
+        vectorstore=request.app.state.vectorstore,
+    )
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found.")
+    return {"deleted": True}
 
 
 @router.get("/scholarships")

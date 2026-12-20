@@ -1,11 +1,11 @@
-"""Offline retrieval evaluation runner and data-driven MAX_DISTANCE tuner (Milestone 5).
+"""Offline retrieval evaluation runner and data-driven MAX_DISTANCE tuner.
+
+Evaluates directly against the real PDF in ``backend/tests/sample_pdfs/`` (no synthetic corpus).
 
 Usage (from ``backend/`` with venv activated):
     $env:HF_HUB_OFFLINE = "1"
-    python -m scripts.eval_retrieval --model intfloat/multilingual-e5-small
-    python -m scripts.eval_retrieval --model BAAI/bge-m3
-
-Run one model per process so RSS measurements stay clean and isolated.
+    python -m scripts.eval_retrieval --model intfloat/multilingual-e5-small --json-out tests/eval/report_e5_small.json
+    python -m scripts.eval_retrieval --model BAAI/bge-m3 --json-out tests/eval/report_bge_m3.json
 """
 
 from __future__ import annotations
@@ -32,9 +32,8 @@ from app.config import Settings
 from app.core.embeddings import create_embedder
 from app.core.ingest import ingest_pdf
 from app.core.vectorstore import init_vector_store
+from app.db.models import Chunk
 from app.db.session import create_db_engine, init_db
-from tests.eval.corpus import SYLLABUS_FILENAME, SYLLABUS_PAGES
-from tests.unit.test_ingest import _build_pdf_bytes
 
 MODEL_DIMS: dict[str, int] = {
     "BAAI/bge-m3": 1024,
@@ -42,10 +41,14 @@ MODEL_DIMS: dict[str, int] = {
 }
 
 
+def _default_pdf_path() -> Path:
+    from app.config import get_settings
+
+    return get_settings().require_sample_pdf_path()
+
+
 @dataclass(frozen=True)
 class ThresholdMetrics:
-    """Measured classification metrics at a candidate cosine ``MAX_DISTANCE``."""
-
     max_distance: float
     in_scope_recall: float
     in_scope_hit5_at_threshold: float
@@ -55,8 +58,7 @@ class ThresholdMetrics:
 
 @dataclass(frozen=True)
 class EvalReport:
-    """Full offline evaluation report for one embedding model."""
-
+    pdf_filename: str
     model_name: str
     dimension: int
     total_queries: int
@@ -64,6 +66,7 @@ class EvalReport:
     oos_queries: int
     ingest_chunks: int
     scanned_pages: list[int]
+    flagged_chunks_count: int
     load_time_s: float
     ingest_time_s: float
     p50_latency_ms: float
@@ -74,8 +77,13 @@ class EvalReport:
     hit_at_1: float
     hit_at_5: float
     hit_at_5_by_lang: dict[str, float]
+    p3_credit_table_hit5: float
+    p40_41_slip_hit5: float
+    p41_has_both_q1_and_q2_q3: bool
+    p3_has_markdown_table: bool
     in_scope_dist_summary: dict[str, float]
     oos_dist_summary: dict[str, float]
+    distance_overlap: dict[str, Any]
     recommended_max_distance: float
     threshold_metrics: ThresholdMetrics
 
@@ -96,16 +104,26 @@ def _dist_summary(values: list[float]) -> dict[str, float]:
     }
 
 
+def compute_overlap_stats(in_scope_dists: list[float], oos_dists: list[float]) -> dict[str, Any]:
+    if not in_scope_dists or not oos_dists:
+        return {"overlaps": False}
+    in_max = max(in_scope_dists)
+    oos_min = min(oos_dists)
+    overlaps = in_max >= oos_min
+    return {
+        "overlaps": overlaps,
+        "oos_min": round(oos_min, 4),
+        "in_scope_max": round(in_max, 4),
+        "overlap_width": round(max(0.0, in_max - oos_min), 4),
+        "in_scope_in_overlap_count": sum(1 for d in in_scope_dists if d >= oos_min) if overlaps else 0,
+        "oos_in_overlap_count": sum(1 for d in oos_dists if d <= in_max) if overlaps else 0,
+    }
+
+
 def choose_best_max_distance(
     in_scope_rows: list[tuple[float, bool]],
     oos_top_dists: list[float],
 ) -> ThresholdMetrics:
-    """Pick MAX_DISTANCE maximizing balanced accuracy from real measured distances.
-
-    ``in_scope_rows`` holds ``(top_distance, hit_in_top5)`` for each in-scope query.
-    ``oos_top_dists`` holds ``top_distance`` for each out-of-scope query.
-    Tie-breaker: prefer stricter (smaller) threshold when balanced accuracy is equal.
-    """
     all_dists = [d for d, _ in in_scope_rows] + list(oos_top_dists)
     if not all_dists:
         return ThresholdMetrics(0.0, 0.0, 0.0, 0.0, 0.0)
@@ -155,18 +173,14 @@ def choose_best_max_distance(
 
 
 def load_golden_set(path: Path) -> list[dict[str, Any]]:
-    """Load JSONL golden evaluation questions."""
-    rows: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        rows.append(json.loads(stripped))
-    return rows
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
-def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalReport:
-    """Ingest syllabus PDF, run full golden set offline, measure metrics, and tune MAX_DISTANCE."""
+def run_eval(model_name: str, golden_path: Path, pdf_path: Path, batch_size: int = 8) -> EvalReport:
     rows = load_golden_set(golden_path)
     dim = MODEL_DIMS.get(model_name)
     if dim is None:
@@ -192,9 +206,7 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
         store = init_vector_store(settings=cfg)
         embedder = create_embedder(cfg)
 
-        pdf_bytes = _build_pdf_bytes(SYLLABUS_PAGES, title="MU BSc IT Sem III & IV Syllabus")
         try:
-            # Explicit lazy load timing before ingest.
             t_load = time.perf_counter()
             embedder.embed_query("warmup")
             load_time_s = time.perf_counter() - t_load
@@ -203,8 +215,7 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
             with Session(engine) as session:
                 t_ing = time.perf_counter()
                 ing = ingest_pdf(
-                    pdf_bytes=pdf_bytes,
-                    filename=SYLLABUS_FILENAME,
+                    pdf_path=pdf_path,
                     category="general",
                     language="en",
                     session=session,
@@ -216,6 +227,16 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
                 ingest_time_s = time.perf_counter() - t_ing
                 peak_rss = max(peak_rss, _rss_mb())
 
+                p41_texts = [
+                    c.text for c in session.query(Chunk).filter_by(page=41).all()
+                ]
+                p41_joined = "\n".join(p41_texts)
+                p41_complete = ("Q1." in p41_joined and "13 marks" in p41_joined) and (
+                    "Q2." in p41_joined and "Q3." in p41_joined
+                )
+                p3_texts = "\n".join(c.text for c in session.query(Chunk).filter_by(page=3).all())
+                p3_has_md = ("|" in p3_texts and "---" in p3_texts)
+
                 latencies_ms: list[float] = []
                 in_scope_rows: list[tuple[float, bool]] = []
                 in_scope_top_dists: list[float] = []
@@ -223,6 +244,8 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
                 hits_at_1 = 0
                 hits_at_5 = 0
                 by_lang: dict[str, list[int]] = {}
+                p3_hits: list[int] = []
+                p41_hits: list[int] = []
 
                 for item in rows:
                     t_q = time.perf_counter()
@@ -239,16 +262,17 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
                             (h["metadata"].get("filename"), h["metadata"].get("page"))
                             for h in hits
                         ]
-                        is_hit1 = int(
-                            bool(matched_pages)
-                            and matched_pages[0] == (exp_doc, exp_page)
-                        )
+                        is_hit1 = int(bool(matched_pages) and matched_pages[0] == (exp_doc, exp_page))
                         is_hit5 = int((exp_doc, exp_page) in matched_pages)
                         hits_at_1 += is_hit1
                         hits_at_5 += is_hit5
                         in_scope_rows.append((top_dist, bool(is_hit5)))
                         in_scope_top_dists.append(top_dist)
                         by_lang.setdefault(item["language"], []).append(is_hit5)
+                        if exp_page == 3:
+                            p3_hits.append(is_hit5)
+                        if exp_page in (40, 41):
+                            p41_hits.append(is_hit5)
                     else:
                         oos_top_dists.append(top_dist)
         finally:
@@ -262,6 +286,7 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
     best_thresh = choose_best_max_distance(in_scope_rows, oos_top_dists)
 
     return EvalReport(
+        pdf_filename=pdf_path.name,
         model_name=model_name,
         dimension=dim,
         total_queries=len(rows),
@@ -269,6 +294,7 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
         oos_queries=n_oos,
         ingest_chunks=ing.chunk_count,
         scanned_pages=ing.scanned_pages,
+        flagged_chunks_count=len(ing.flagged_chunk_ids),
         load_time_s=round(load_time_s, 2),
         ingest_time_s=round(ingest_time_s, 2),
         p50_latency_ms=round(float(np.percentile(lat_arr, 50)), 2),
@@ -279,22 +305,37 @@ def run_eval(model_name: str, golden_path: Path, batch_size: int = 8) -> EvalRep
         hit_at_1=round(hits_at_1 / n_in, 4) if n_in else 0.0,
         hit_at_5=round(hits_at_5 / n_in, 4) if n_in else 0.0,
         hit_at_5_by_lang=hit_by_lang,
+        p3_credit_table_hit5=round(sum(p3_hits) / len(p3_hits), 4) if p3_hits else 0.0,
+        p40_41_slip_hit5=round(sum(p41_hits) / len(p41_hits), 4) if p41_hits else 0.0,
+        p41_has_both_q1_and_q2_q3=p41_complete,
+        p3_has_markdown_table=p3_has_md,
         in_scope_dist_summary=_dist_summary(in_scope_top_dists),
         oos_dist_summary=_dist_summary(oos_top_dists),
+        distance_overlap=compute_overlap_stats(in_scope_top_dists, oos_top_dists),
         recommended_max_distance=best_thresh.max_distance,
         threshold_metrics=best_thresh,
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Milestone 5 offline golden-set evaluation.")
-    parser.add_argument("--model", required=True, help="Model name (e.g. intfloat/multilingual-e5-small or BAAI/bge-m3).")
+    parser = argparse.ArgumentParser(description="Run real-PDF offline golden-set evaluation.")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--pdf", type=Path, default=None, help="Override SAMPLE_PDF_PATH from config.")
     parser.add_argument("--golden", type=Path, default=BACKEND_DIR / "tests" / "eval" / "golden_set.jsonl")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--json-out", type=Path, default=None)
     args = parser.parse_args()
 
-    report = run_eval(args.model, args.golden, batch_size=args.batch_size)
+    try:
+        pdf_path = args.pdf if args.pdf is not None else _default_pdf_path()
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if not pdf_path.is_file():
+        print(f"ERROR: Sample PDF not found at {pdf_path}. Check SAMPLE_PDF_PATH.", file=sys.stderr)
+        return 1
+
+    report = run_eval(args.model, args.golden, pdf_path, batch_size=args.batch_size)
     print(json.dumps(asdict(report), indent=2, ensure_ascii=False))
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

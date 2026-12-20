@@ -1,0 +1,68 @@
+{
+  "pdf_filename": "6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf",
+  "model_name": "BAAI/bge-m3",
+  "dimension": 1024,
+  "total_queries": 66,
+  "in_scope_queries": 56,
+  "oos_queries": 10,
+  "ingest_chunks": 98,
+  "scanned_pages": [
+    4,
+    5,
+    17,
+    18,
+    29,
+    30,
+    33,
+    41
+  ],
+  "flagged_chunks_count": 0,
+  "load_time_s": 20.22,
+  "ingest_time_s": 85.8,
+  "p50_latency_ms": 198.04,
+  "p95_latency_ms": 222.45,
+  "baseline_rss_mb": 107.1,
+  "peak_rss_mb": 2031.4,
+  "ram_delta_mb": 1924.3,
+  "hit_at_1": 0.75,
+  "hit_at_5": 0.8571,
+  "hit_at_5_by_lang": {
+    "en": 0.9231,
+    "hi": 0.8182,
+    "hinglish": 0.8182,
+    "mixed": 0.9,
+    "mr": 0.8182
+  },
+  "p3_credit_table_hit5": 1.0,
+  "p40_41_slip_hit5": 1.0,
+  "p41_has_both_q1_and_q2_q3": false,
+  "p3_has_markdown_table": false,
+  "in_scope_dist_summary": {
+    "min": 0.2669,
+    "p50": 0.4001,
+    "p90": 0.4903,
+    "max": 0.5793
+  },
+  "oos_dist_summary": {
+    "min": 0.4604,
+    "p50": 0.5612,
+    "p90": 0.6071,
+    "max": 0.6275
+  },
+  "distance_overlap": {
+    "overlaps": true,
+    "oos_min": 0.4604,
+    "in_scope_max": 0.5793,
+    "overlap_width": 0.1189,
+    "in_scope_in_overlap_count": 10,
+    "oos_in_overlap_count": 7
+  },
+  "recommended_max_distance": 0.4967,
+  "threshold_metrics": {
+    "max_distance": 0.4967,
+    "in_scope_recall": 0.9464,
+    "in_scope_hit5_at_threshold": 0.8036,
+    "oos_refusal_rate": 0.9,
+    "balanced_accuracy": 0.9232
+  }
+}

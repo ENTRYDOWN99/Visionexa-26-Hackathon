@@ -43,6 +43,7 @@ class ChatRequest(BaseModel):
     ui_language: str = "en"
     category: str | None = None
     session_id: str = "anonymous"
+    explain_simpler: bool = False
 
 
 class FeedbackRequest(BaseModel):
@@ -107,3 +108,8 @@ class ChecklistTemplateCreateRequest(BaseModel):
 
 class ChecklistToggleRequest(BaseModel):
     done: bool
+
+
+class ChecklistGenerateRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=300)
+    language: str = "en"

@@ -43,6 +43,21 @@ from app.core.dashboard import (
     ticket_to_verified_faq,
     verify_faq_entry,
 )
+from app.core.doc_workflow import (
+    CanaryBlockedError,
+    IngestBusyError,
+    IntegrityMismatchError,
+    WorkflowError,
+    delete_version,
+    get_job,
+    list_recent_jobs,
+    list_versions,
+    preview_draft,
+    publish_draft,
+    recover_stale_jobs,
+    restore_version,
+    submit_draft_upload,
+)
 from app.core.embeddings import create_embedder
 from app.core.ingest import IngestError, check_tesseract_status, delete_document, ingest_pdf
 from app.core.rag import answer, record_feedback
@@ -135,6 +150,8 @@ def _get_resources():
     settings = get_settings()
     engine = create_db_engine(settings.database_url)
     init_db(engine)
+    with Session(engine) as session:
+        recover_stale_jobs(session)
     vectorstore = init_vector_store(settings=settings)
     embedder = create_embedder(settings)
     return settings, engine, vectorstore, embedder
@@ -245,20 +262,32 @@ def _render_student_chat(settings, engine, vectorstore, embedder) -> None:
     elif not resp.answerable:
         st.warning(resp.answer or "No matching verified passage found. Please talk to staff.")
     else:
+        if getattr(resp, "confidence", "high") == "low":
+            st.warning(
+                "Not sure — this passage is near the confidence cutoff. "
+                "Please check with staff or use **Talk to staff** below."
+            )
         for warn in resp.warnings:
             st.caption(f"⚠️ {warn}")
+        if resp.mode == "generated" and resp.answer:
+            st.markdown("#### Answer (grounded in verified sources)")
+            st.write(resp.answer)
+            if resp.follow_up:
+                st.caption(f"Suggested follow-up: {resp.follow_up}")
         st.markdown("#### Verified passages (Original text)")
         for idx, p in enumerate(resp.passages, start=1):
+            pub_str = f", published `{p.published_at[:10]}`" if p.published_at else ""
             st.markdown(
                 f"**{idx}. {p.filename} — Page {p.page}** "
-                f"(`{p.category}`, cosine distance `{p.distance:.4f}`, *{p.label}*)"
+                f"(`{p.category}`, cosine distance `{p.distance:.4f}`, *{p.label}*{pub_str})"
             )
             st.code(p.snippet, language=None)
 
         with st.expander(lbl["sources"]):
             for s in resp.sources:
+                pub_str = f" · published `{s.published_at[:10]}`" if s.published_at else ""
                 st.markdown(
-                    f"- `{s.chunk_id}` · **{s.filename}** · p. {s.page} · "
+                    f"- `{s.chunk_id}` · **{s.filename}** · p. {s.page}{pub_str} · "
                     f"dist `{s.distance:.4f}` · *{s.label}*"
                 )
 
@@ -532,69 +561,149 @@ def _admin_gate(settings, key_prefix: str) -> bool:
 
 
 def _render_admin_docs(settings, engine, vectorstore, embedder) -> None:
-    st.subheader("Admin Documents")
+    st.subheader("Admin Documents (Daily Draft / Canary / Publish Workflow)")
     if not _admin_gate(settings, "docs"):
         return
 
-    with st.form("upload_pdf_form"):
-        uploaded = st.file_uploader("Upload PDF", type=["pdf"])
-        c1, c2 = st.columns(2)
-        category = c1.selectbox("Category", VALID_CATEGORIES)
-        lang = c2.selectbox("Document language", settings.ui_language_list)
-        submit_up = st.form_submit_button("Ingest PDF")
-        if submit_up and uploaded is not None:
-            with st.spinner("Extracting, chunking, and embedding PDF..."):
-                try:
-                    with Session(engine) as session:
-                        res = ingest_pdf(
-                            pdf_bytes=uploaded.getvalue(),
-                            filename=uploaded.name,
-                            category=category,
-                            language=lang,
-                            uploaded_by="admin",
-                            session=session,
-                            vectorstore=vectorstore,
-                            embedder=embedder,
-                            settings=settings,
-                        )
-                    st.success(
-                        f"Status: `{res.status}` | Doc ID: `{res.doc_id}` | "
-                        f"Version: `{res.version}` | Chunks: `{res.chunk_count}`"
-                    )
-                    if res.scanned_pages:
-                        st.warning(
-                            f"Low-text / possibly scanned pages detected: {res.scanned_pages}"
-                        )
-                    if res.flagged_chunk_ids:
-                        st.warning(
-                            f"Chunks flagged for instruction-like phrases: {res.flagged_chunk_ids}"
-                        )
-                except IngestError as exc:
-                    st.error(str(exc))
+    from sqlalchemy.orm import sessionmaker
 
-    st.divider()
+    sf = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
     with Session(engine) as session:
         docs = session.execute(select(Document).order_by(Document.updated_at.desc())).scalars().all()
+    doc_options = {"(New document)": None, **{f"{d.filename} ({d.doc_id}, v{d.version})": d.doc_id for d in docs}}
+
+    with st.form("upload_pdf_form"):
+        uploaded = st.file_uploader("Upload PDF (creates DRAFT version)", type=["pdf"])
+        c1, c2, c3 = st.columns(3)
+        category = c1.selectbox("Category", VALID_CATEGORIES)
+        lang = c2.selectbox("Document language", settings.ui_language_list)
+        target_label = c3.selectbox("Target document", list(doc_options.keys()))
+        submit_up = st.form_submit_button("Upload Draft")
+        if submit_up and uploaded is not None:
+            try:
+                sub = submit_draft_upload(
+                    pdf_bytes=uploaded.getvalue(),
+                    filename=uploaded.name,
+                    category=category,
+                    language=lang,
+                    uploaded_by="admin",
+                    doc_id=doc_options[target_label],
+                    session_factory=sf,
+                    vectorstore=vectorstore,
+                    embedder=embedder,
+                    settings=settings,
+                    run_async=False,
+                    wait_for_lock=False,
+                )
+                if sub.status == "unchanged":
+                    st.info(sub.message)
+                elif sub.status == "matches_archived":
+                    st.warning(sub.message)
+                else:
+                    st.session_state["last_job_id"] = sub.job_id
+                    st.success(f"{sub.message} (doc=`{sub.doc_id}`, v`{sub.version}`)")
+            except Exception as exc:
+                st.error(f"Upload failed: {exc}")
+
+    last_job_id = st.session_state.get("last_job_id")
+    if last_job_id:
+        with Session(engine) as session:
+            job = get_job(last_job_id, session=session)
+        if job:
+            st.progress(min(1.0, float(job["progress_pct"]) / 100.0))
+            st.caption(
+                f"Job `{job['job_id']}` · `{job['status']}` · "
+                f"reused=`{job['reused_chunks']}` embedded=`{job['embedded_chunks']}` — {job['message']}"
+            )
+            if job["error"]:
+                st.error(f"Job error: {job['error']}")
+
+    with Session(engine) as session:
+        recent_jobs = list_recent_jobs(session, limit=10)
+    if recent_jobs:
+        with st.expander(f"Recent ingest jobs ({len(recent_jobs)})", expanded=any(j["status"] == "failed" for j in recent_jobs)):
+            for j in recent_jobs:
+                st.markdown(
+                    f"- `{j['job_id']}` · doc `{j['doc_id']}` v{j['version']} · "
+                    f"**`{j['status']}`** ({j['progress_pct']:.0f}%) — {j['message']}"
+                )
+                if j["error"]:
+                    st.caption(f"Error: `{j['error']}`")
+
+    st.divider()
     if not docs:
         st.info("No documents uploaded yet.")
         return
 
     for doc in docs:
-        c1, c2 = st.columns([4, 1])
-        c1.markdown(
-            f"**{doc.filename}** (`{doc.doc_id}`) · `{doc.category}` · "
-            f"v{doc.version} · {doc.chunk_count} chunks · `{doc.status}`"
-        )
-        if c2.button("Delete", key=f"del_{doc.doc_id}"):
+        with st.container(border=True):
+            c1, c2 = st.columns([4, 1])
+            c1.markdown(
+                f"**{doc.filename}** (`{doc.doc_id}`) · `{doc.category}` · "
+                f"active v{doc.version} · {doc.chunk_count} chunks · `{doc.status}`"
+            )
+            if c2.button("Delete Doc", key=f"del_{doc.doc_id}"):
+                with Session(engine) as session:
+                    delete_document(doc.doc_id, session=session, vectorstore=vectorstore, settings=settings)
+                st.rerun()
+
             with Session(engine) as session:
-                delete_document(
-                    doc.doc_id,
-                    session=session,
-                    vectorstore=vectorstore,
-                    settings=settings,
-                )
-            st.success(f"Deleted `{doc.filename}`.")
-            st.rerun()
+                versions = list_versions(doc.doc_id, session=session)
+            for ver in versions:
+                with st.expander(
+                    f"v{ver['version']} — `{ver['status']}` "
+                    f"(chunks={ver['chunk_count']}, reused={ver['reused_chunks']}, embedded={ver['embedded_chunks']})",
+                    expanded=(ver["status"] == "draft"),
+                ):
+                    if ver["change_summary"]:
+                        st.write("**Change summary:**", ver["change_summary"])
+                    if ver["canary_results"]:
+                        st.write("**Canary gate:**", {k: v for k, v in ver["canary_results"].items() if k != "items"})
+                    if ver["status"] == "draft":
+                        pq = st.text_input("Preview question (draft only)", key=f"pq_{doc.doc_id}_{ver['version']}")
+                        if st.button("Preview draft", key=f"pbtn_{doc.doc_id}_{ver['version']}") and pq.strip():
+                            st.json(preview_draft(doc.doc_id, ver["version"], pq, vectorstore=vectorstore, embedder=embedder))
+                        ov = st.checkbox("Override blocked canary", key=f"ov_{doc.doc_id}_{ver['version']}")
+                        ov_reason = st.text_input("Override reason (required if overriding)", key=f"ovr_{doc.doc_id}_{ver['version']}")
+                        if st.button("Publish Draft", type="primary", key=f"pub_{doc.doc_id}_{ver['version']}"):
+                            try:
+                                with Session(engine) as session:
+                                    pub = publish_draft(
+                                        doc.doc_id,
+                                        ver["version"],
+                                        actor="admin",
+                                        override_canary=ov,
+                                        override_reason=ov_reason,
+                                        session=session,
+                                        vectorstore=vectorstore,
+                                        settings=settings,
+                                    )
+                                st.success(f"Published v{ver['version']}! Affected dependents flagged: {pub['affected']}")
+                                st.rerun()
+                            except (CanaryBlockedError, WorkflowError) as exc:
+                                st.error(str(exc))
+                    elif ver["status"] == "archived":
+                        if st.button("Restore v" + str(ver["version"]), key=f"rst_{doc.doc_id}_{ver['version']}"):
+                            try:
+                                r = restore_version(
+                                    doc.doc_id,
+                                    ver["version"],
+                                    actor="admin",
+                                    session_factory=sf,
+                                    vectorstore=vectorstore,
+                                    embedder=embedder,
+                                    settings=settings,
+                                )
+                                st.success(f"Restored as v{r['version']}!")
+                                st.rerun()
+                            except (IntegrityMismatchError, WorkflowError) as exc:
+                                st.error(str(exc))
+                    if ver["status"] != "active":
+                        if st.button("Delete v" + str(ver["version"]), key=f"delv_{doc.doc_id}_{ver['version']}"):
+                            with Session(engine) as session:
+                                delete_version(doc.doc_id, ver["version"], actor="admin", session=session, vectorstore=vectorstore)
+                            st.rerun()
 
 
 def _render_admin_catalog(settings, engine, vectorstore, embedder) -> None:

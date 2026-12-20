@@ -223,3 +223,98 @@ def test_related_models_round_trip(tmp_path: Path) -> None:
             assert session.get(ChatLog, "log1").feedback is None
     finally:
         engine.dispose()
+
+
+def test_upgrade_from_old_schema_sqlite_db_preserves_rows(tmp_path: Path) -> None:
+    """Create a legacy Milestone-1 SQLite schema without new columns/tables and upgrade safely."""
+    import sqlite3
+
+    from app.db.session import migrate_sqlite_schema
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE documents (
+                doc_id VARCHAR(64) PRIMARY KEY,
+                filename VARCHAR(512) NOT NULL,
+                category VARCHAR(32) NOT NULL,
+                version INTEGER NOT NULL,
+                status VARCHAR(16) NOT NULL,
+                chunk_count INTEGER NOT NULL,
+                content_hash VARCHAR(64) NOT NULL,
+                uploaded_by VARCHAR(128) NOT NULL,
+                uploaded_at VARCHAR(40) NOT NULL,
+                updated_at VARCHAR(40) NOT NULL,
+                CONSTRAINT ck_documents_status CHECK (status IN ('active','archived'))
+            );
+            INSERT INTO documents VALUES ('old1','legacy.pdf','general',1,'active',1,'abc','admin','2026-01-01','2026-01-01');
+            CREATE TABLE chunks (
+                chunk_id VARCHAR(128) PRIMARY KEY,
+                doc_id VARCHAR(64) NOT NULL,
+                version INTEGER NOT NULL,
+                page INTEGER NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                flagged BOOLEAN NOT NULL
+            );
+            INSERT INTO chunks VALUES ('old1:v1:0','old1',1,1,0,'Legacy text',0);
+            CREATE TABLE scholarships (
+                scholarship_id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(256) NOT NULL,
+                provider VARCHAR(256) NOT NULL,
+                description TEXT NOT NULL,
+                degree_levels TEXT NOT NULL,
+                categories TEXT NOT NULL,
+                states TEXT NOT NULL,
+                max_family_income FLOAT,
+                min_marks_pct FLOAT,
+                deadline VARCHAR(40),
+                apply_url VARCHAR(1024) NOT NULL,
+                source_doc_id VARCHAR(64),
+                source_page INTEGER,
+                verified_by VARCHAR(128),
+                verified_at VARCHAR(40),
+                is_active BOOLEAN NOT NULL
+            );
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+    try:
+        applied = migrate_sqlite_schema(engine)
+        assert "documents.published_at" in applied
+        assert "documents.ck_documents_status" in applied
+        assert "chunks.content_hash" in applied
+        assert "chunks.embed_model" in applied
+        assert "scholarships.needs_reverification" in applied
+
+        init_db(engine)
+        tables = set(inspect(engine).get_table_names())
+        assert {"document_versions", "ingest_jobs", "audit_logs", "users"}.issubset(tables)
+
+        with Session(engine) as session:
+            doc = session.get(Document, "old1")
+            assert doc is not None and doc.filename == "legacy.pdf"
+            ch = session.get(Chunk, "old1:v1:0")
+            assert ch is not None and ch.text == "Legacy text"
+            # Verify inserting status='draft' now succeeds after CHECK constraint rebuild.
+            session.add(
+                Document(
+                    doc_id="new_draft",
+                    filename="draft.pdf",
+                    category="general",
+                    version=0,
+                    status="draft",
+                    chunk_count=0,
+                    content_hash="d" * 64,
+                )
+            )
+            session.commit()
+            assert session.get(Document, "new_draft").status == "draft"
+    finally:
+        engine.dispose()

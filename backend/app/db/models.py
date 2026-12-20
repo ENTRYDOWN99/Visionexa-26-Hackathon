@@ -25,7 +25,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 VALID_CATEGORIES = ("general", "scholarship", "procedure", "support", "resource", "faq")
-VALID_DOC_STATUSES = ("active", "archived")
+VALID_DOC_STATUSES = ("active", "archived", "draft", "failed")
+VALID_JOB_STATUSES = ("queued", "processing", "ready", "failed")
 VALID_TICKET_REASONS = ("low_confidence", "user_request", "sensitive", "model_flag")
 VALID_TICKET_STATUSES = ("open", "in_review", "resolved")
 VALID_ACTOR_ROLES = ("student", "staff", "admin", "system")
@@ -54,7 +55,7 @@ class Document(Base):
             name="ck_documents_category",
         ),
         CheckConstraint(
-            "status IN ('active','archived')",
+            "status IN ('active','archived','draft','failed')",
             name="ck_documents_status",
         ),
     )
@@ -69,6 +70,7 @@ class Document(Base):
     uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False, default="admin")
     uploaded_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    published_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
 
     chunks: Mapped[list["Chunk"]] = relationship(
         back_populates="document",
@@ -94,6 +96,8 @@ class Chunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    embed_model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
 
     document: Mapped["Document"] = relationship(back_populates="chunks")
 
@@ -226,6 +230,7 @@ class Scholarship(Base):
     verified_by: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     verified_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    needs_reverification: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class SavedRecommendation(Base):
@@ -273,6 +278,7 @@ class FaqEntry(Base):
     verified_by: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     verified_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    needs_reverification: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class ChecklistTemplate(Base):
@@ -286,6 +292,7 @@ class ChecklistTemplate(Base):
     deadline_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     updated_by: Mapped[str] = mapped_column(String(128), nullable=False, default="admin")
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    needs_reverification: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     items: Mapped[list["ChecklistTemplateItem"]] = relationship(
         back_populates="template",
@@ -411,4 +418,84 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="student")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+
+
+class DocumentVersion(Base):
+    """Tracked draft, active, archived, or failed version of an institutional document."""
+
+    __tablename__ = "document_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft','active','archived','failed')",
+            name="ck_document_versions_status",
+        ),
+    )
+
+    version_id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    doc_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("documents.doc_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="general")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    page_hashes_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    stored_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reused_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedded_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    scanned_pages_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    flagged_chunks_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    change_summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    canary_results_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False, default="admin")
+    published_by: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    published_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    archived_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+
+
+class IngestJob(Base):
+    """Background draft ingestion job with progress and status."""
+
+    __tablename__ = "ingest_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued','processing','ready','failed')",
+            name="ck_ingest_jobs_status",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    doc_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", index=True)
+    progress_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    message: Mapped[str] = mapped_column(String(512), nullable=False, default="Queued")
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reused_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedded_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False, default="admin")
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    started_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    finished_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+
+
+class AuditLog(Base):
+    """Immutable audit log for document publishes, rollbacks, overrides, and deletions."""
+
+    __tablename__ = "audit_logs"
+
+    audit_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    doc_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    details_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)

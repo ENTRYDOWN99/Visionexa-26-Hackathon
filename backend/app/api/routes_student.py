@@ -10,13 +10,25 @@ from sqlalchemy.orm import Session
 from app.api.auth import AuthPrincipal, require_roles
 from app.core.checklist import (
     create_checklist_from_template,
+    generate_checklist_from_docs,
+    list_checklist_templates,
     list_student_checklists,
     toggle_checklist_item,
 )
 from app.core.dashboard import get_student_overview
-from app.core.recommend import get_scholarship_recommendations, set_recommendation_status
+from app.core.recommend import (
+    get_scholarship_recommendations,
+    retrieve_resources_or_support,
+    set_recommendation_status,
+)
 from app.core.tickets import get_student_ticket, list_student_tickets, student_reply_ticket
-from app.schemas.api import ChecklistToggleRequest, RecommendationStatusRequest, ReplyRequest
+from app.db.models import StudentProfile
+from app.schemas.api import (
+    ChecklistGenerateRequest,
+    ChecklistToggleRequest,
+    RecommendationStatusRequest,
+    ReplyRequest,
+)
 
 router = APIRouter(prefix="/api/student", tags=["student"])
 _student_only = require_roles("student")
@@ -100,6 +112,51 @@ def my_recommendations(
     return [asdict(r) for r in recs]
 
 
+@router.get("/resources")
+def my_resources_and_support(
+    request: Request,
+    category: str = "all",
+    principal: AuthPrincipal = Depends(_student_only),
+    session: Session = Depends(_get_session),
+) -> dict:
+    import json
+
+    profile = session.get(StudentProfile, principal.sub)
+    interests: list[str] = []
+    if profile and profile.interests:
+        try:
+            parsed = json.loads(profile.interests)
+            if isinstance(parsed, list):
+                interests = [str(x) for x in parsed if str(x).strip()]
+        except json.JSONDecodeError:
+            interests = []
+
+    store = request.app.state.vectorstore
+    emb = request.app.state.embedder
+    if category == "resource":
+        return {
+            "resources": retrieve_resources_or_support(
+                "resource", interests=interests, embedder=emb, vectorstore=store
+            ),
+            "support": [],
+        }
+    if category == "support":
+        return {
+            "resources": [],
+            "support": retrieve_resources_or_support(
+                "support", interests=interests, embedder=emb, vectorstore=store
+            ),
+        }
+    return {
+        "resources": retrieve_resources_or_support(
+            "resource", interests=interests, embedder=emb, vectorstore=store
+        ),
+        "support": retrieve_resources_or_support(
+            "support", interests=interests, embedder=emb, vectorstore=store
+        ),
+    }
+
+
 @router.post("/recommendations/{scholarship_id}/status")
 def update_recommendation_status(
     scholarship_id: str,
@@ -114,6 +171,43 @@ def update_recommendation_status(
         session=session,
     )
     return {"student_id": row.student_id, "scholarship_id": row.scholarship_id, "status": row.status}
+
+
+@router.get("/checklist-templates")
+def student_checklist_templates(
+    _principal: AuthPrincipal = Depends(_student_only),
+    session: Session = Depends(_get_session),
+) -> list[dict]:
+    rows = list_checklist_templates(session=session)
+    return [
+        {
+            "template_id": t.template_id,
+            "topic": t.topic,
+            "title": t.title,
+            "deadline_note": t.deadline_note,
+            "item_count": len(t.items),
+        }
+        for t in rows
+    ]
+
+
+@router.post("/checklists/generate", status_code=status.HTTP_201_CREATED)
+def generate_my_checklist(
+    payload: ChecklistGenerateRequest,
+    request: Request,
+    principal: AuthPrincipal = Depends(_student_only),
+    session: Session = Depends(_get_session),
+) -> dict:
+    cl = generate_checklist_from_docs(
+        principal.sub,
+        payload.topic,
+        language=payload.language,
+        session=session,
+        vectorstore=request.app.state.vectorstore,
+        embedder=request.app.state.embedder,
+        settings=request.app.state.settings,
+    )
+    return asdict(cl)
 
 
 @router.get("/checklists")

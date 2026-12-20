@@ -57,6 +57,48 @@ def health(request: Request) -> dict:
     }
 
 
+def _public_doc_title(filename: str, category: str) -> str:
+    lower = (filename or "").lower()
+    if "information-technology" in lower or "information technology" in lower or "bsc-it" in lower or "b.sc.-it" in lower:
+        return "IT Syllabi"
+    if "syllab" in lower:
+        return "Course Syllabi"
+    labels = {
+        "scholarship": "Scholarship Guidelines",
+        "procedure": "Procedure Guide",
+        "support": "Student Support Guide",
+        "resource": "Learning Resource",
+        "faq": "Verified FAQ",
+    }
+    return labels.get(category, "Official College Document")
+
+
+@router.get("/documents")
+def public_documents(session: Session = Depends(_get_session)) -> list[dict]:
+    """Return ONLY active published documents with safe friendly titles (no raw filenames or drafts)."""
+    from sqlalchemy import select
+    from app.db.models import Document
+
+    rows = (
+        session.execute(
+            select(Document)
+            .where(Document.status == "active")
+            .order_by(Document.updated_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "title": _public_doc_title(d.filename, d.category),
+            "category": d.category,
+            "sections": d.chunk_count,
+            "updated_at": d.published_at or d.updated_at,
+        }
+        for d in rows
+    ]
+
+
 @router.post("/auth/login")
 def login(
     payload: LoginRequest,
@@ -191,6 +233,7 @@ def chat(
         embedder=request.app.state.embedder,
         settings=request.app.state.settings,
         session_id=payload.session_id,
+        explain_simpler=payload.explain_simpler,
     )
     return asdict(resp)
 

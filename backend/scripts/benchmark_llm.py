@@ -1,7 +1,7 @@
-"""Optional local LLM benchmark enforcing ``LLM_RAM_BUDGET_GB`` (Milestone 6).
+"""Optional local LLM benchmark enforcing ``LLM_RAM_BUDGET_GB``.
 
-No LLM model is downloaded or run by default in ``PROFILE=lite``.
-Pass candidate models explicitly when evaluating ``lite_plus`` / ``standard``.
+Reads real chunks from ``SAMPLE_PDF_PATH`` and questions from ``tests/eval/canary.jsonl``
+(no synthetic corpus). Fails clearly if ``SAMPLE_PDF_PATH`` is missing.
 
 Usage (from ``backend/`` with venv activated):
     python -m scripts.benchmark_llm --backend ollama --models <model-tag> --ram-budget-gb 3
@@ -23,34 +23,58 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.config import get_settings
+from app.core.ingest import _split_pages_into_chunks
 from app.core.llm import LlamaCppLLMClient, LLMClient, OllamaLLMClient
 from app.core.prompts import SYSTEM_RAG_JSON, build_rag_user_prompt
 from app.core.rag import verify_generated_answer
 
-_SAMPLE_CASES: list[dict[str, Any]] = [
-    {
-        "question": "What is the minimum passing percentage?",
-        "hits": [
+
+def _load_cases_from_sample_pdf(pdf_path: Path, canary_path: Path) -> list[dict[str, Any]]:
+    """Build LLM evaluation cases solely from real chunks in ``SAMPLE_PDF_PATH``."""
+    if not pdf_path.is_file():
+        raise FileNotFoundError(
+            f"Configured SAMPLE_PDF_PATH not found: {pdf_path}. "
+            "Place the test PDF at that path or update SAMPLE_PDF_PATH in .env."
+        )
+    if not canary_path.is_file():
+        raise FileNotFoundError(f"Canary set not found: {canary_path}.")
+
+    chunks, _ = _split_pages_into_chunks(
+        pdf_path.read_bytes(),
+        doc_id="llm_bench",
+        version=1,
+        filename=pdf_path.name,
+    )
+    by_page: dict[int, list[dict[str, Any]]] = {}
+    for c in chunks:
+        by_page.setdefault(c.page, []).append(
             {
-                "chunk_id": "mu:v1:1",
-                "metadata": {"filename": "syllabus.pdf", "page": 2},
-                "document": "Standards of Passing: 40%. Scheme: 40% Internal and 60% External.",
+                "chunk_id": c.chunk_id,
+                "metadata": {"filename": pdf_path.name, "page": c.page},
+                "document": c.text,
             }
-        ],
-        "expected_fact": "40",
-    },
-    {
-        "question": "How many credits are needed for UG Diploma?",
-        "hits": [
-            {
-                "chunk_id": "mu:v1:2",
-                "metadata": {"filename": "syllabus.pdf", "page": 3},
-                "document": "Exit option: UG Diploma with 88 cumulative credits and 4 credits NSQF.",
-            }
-        ],
-        "expected_fact": "88",
-    },
-]
+        )
+
+    cases: list[dict[str, Any]] = []
+    for line in canary_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        page = row.get("expected_page")
+        facts = row.get("expected_key_facts") or []
+        if page in by_page and facts:
+            cases.append(
+                {
+                    "id": row.get("id"),
+                    "question": row["query"],
+                    "hits": by_page[page][:2],
+                    "expected_fact": str(facts[0]),
+                }
+            )
+    if not cases:
+        raise ValueError("No valid benchmark cases could be constructed from SAMPLE_PDF_PATH.")
+    return cases
 
 
 def _make_client(backend: str, model: str) -> LLMClient:
@@ -64,10 +88,11 @@ def _make_client(backend: str, model: str) -> LLMClient:
 def evaluate_llm_candidate(
     client: LLMClient,
     *,
+    cases: list[dict[str, Any]],
     ram_budget_gb: float,
     timeout_s: int = 60,
 ) -> dict[str, Any]:
-    """Run sample JSON RAG prompts against one candidate LLM and check RAM budget."""
+    """Run JSON RAG prompts derived from SAMPLE_PDF_PATH against one candidate LLM."""
     budget_mb = ram_budget_gb * 1024.0
     baseline_mb = psutil.Process().memory_info().rss / (1024 * 1024)
     peak_mb = baseline_mb
@@ -79,7 +104,7 @@ def evaluate_llm_candidate(
     total_tokens_out = 0
 
     try:
-        for case in _SAMPLE_CASES:
+        for case in cases:
             prompt = build_rag_user_prompt(case["question"], case["hits"])
             t0 = time.perf_counter()
             resp = client.generate(SYSTEM_RAG_JSON, prompt, timeout_s=timeout_s)
@@ -99,20 +124,21 @@ def evaluate_llm_candidate(
                     )
                     if ver.ok:
                         num_preserved += 1
-                    if case["expected_fact"] in str(parsed.get("answer", "")):
+                    if case["expected_fact"].lower() in str(parsed.get("answer", "")).lower():
                         fact_ok += 1
             except json.JSONDecodeError:
                 pass
     finally:
         client.unload()
 
-    n = len(_SAMPLE_CASES)
+    n = len(cases)
     total_s = max(sum(latencies_ms) / 1000.0, 1e-6)
     exceeds_budget = (peak_mb - baseline_mb) > budget_mb
 
     return {
         "backend": client.backend_name,
         "model": client.model_name,
+        "cases": n,
         "json_validity_rate": round(json_valid / n, 4),
         "number_preservation_rate": round(num_preserved / n, 4),
         "answer_correctness_rate": round(fact_ok / n, 4),
@@ -127,17 +153,32 @@ def evaluate_llm_candidate(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Benchmark optional local LLM candidates.")
+    cfg = get_settings()
+    parser = argparse.ArgumentParser(description="Benchmark optional local LLM candidates on SAMPLE_PDF_PATH.")
     parser.add_argument("--backend", choices=["ollama", "llama_cpp"], required=True)
     parser.add_argument("--models", nargs="+", required=True)
+    parser.add_argument("--pdf", type=Path, default=None, help="Override SAMPLE_PDF_PATH from config.")
+    parser.add_argument("--canary", type=Path, default=BACKEND_DIR / "tests" / "eval" / "canary.jsonl")
     parser.add_argument("--ram-budget-gb", type=float, default=3.0)
     parser.add_argument("--timeout-s", type=int, default=60)
     args = parser.parse_args()
 
-    results = []
-    for model in args.models:
-        client = _make_client(args.backend, model)
-        results.append(evaluate_llm_candidate(client, ram_budget_gb=args.ram_budget_gb, timeout_s=args.timeout_s))
+    try:
+        pdf_path = args.pdf if args.pdf is not None else cfg.require_sample_pdf_path()
+        cases = _load_cases_from_sample_pdf(pdf_path, args.canary)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    results = [
+        evaluate_llm_candidate(
+            _make_client(args.backend, model),
+            cases=cases,
+            ram_budget_gb=args.ram_budget_gb,
+            timeout_s=args.timeout_s,
+        )
+        for model in args.models
+    ]
     print(json.dumps(results, indent=2))
     return 0
 

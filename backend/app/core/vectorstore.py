@@ -151,6 +151,19 @@ class VectorStore:
         """Return the number of vectors currently stored in the collection."""
         return int(self._collection.count())
 
+    def check_state_field_coverage(self) -> tuple[bool, int]:
+        """Check whether existing vectors include the ``state`` metadata field.
+
+        Returns ``(all_have_state, missing_count)``.
+        """
+        total = self.count()
+        if total == 0:
+            return True, 0
+        raw = self._collection.get(include=["metadatas"])
+        metas = raw.get("metadatas") or []
+        missing = sum(1 for m in metas if not (m or {}).get("state"))
+        return missing == 0, missing
+
     def upsert_records(
         self,
         ids: list[str],
@@ -198,16 +211,48 @@ class VectorStore:
             self._collection.delete(ids=target_ids)
         return len(target_ids)
 
-    def get_by_doc_id(self, doc_id: str) -> list[dict[str, Any]]:
+    def get_by_doc_id(self, doc_id: str, *, include_embeddings: bool = False) -> list[dict[str, Any]]:
         """Fetch all stored records for a given ``doc_id``."""
-        raw = self._collection.get(where={"doc_id": doc_id}, include=["documents", "metadatas"])
+        includes = ["documents", "metadatas"]
+        if include_embeddings:
+            includes.append("embeddings")
+        raw = self._collection.get(where={"doc_id": doc_id}, include=includes)
         ids = raw.get("ids") or []
         docs = raw.get("documents") or []
         metas = raw.get("metadatas") or []
-        return [
-            {"chunk_id": cid, "document": doc, "metadata": meta or {}}
-            for cid, doc, meta in zip(ids, docs, metas)
-        ]
+        embs = raw.get("embeddings")
+        result: list[dict[str, Any]] = []
+        for idx, (cid, doc, meta) in enumerate(zip(ids, docs, metas)):
+            item: dict[str, Any] = {"chunk_id": cid, "document": doc, "metadata": meta or {}}
+            if include_embeddings and embs is not None:
+                vec = embs[idx]
+                item["embedding"] = [float(x) for x in vec]
+            result.append(item)
+        return result
+
+    def delete_by_doc_version(self, doc_id: str, version: int) -> int:
+        """Delete vectors belonging to one exact ``(doc_id, version)``."""
+        where: dict[str, Any] = {"$and": [{"doc_id": doc_id}, {"version": version}]}
+        existing = self._collection.get(where=where, include=[])
+        target_ids = list(existing.get("ids") or [])
+        if target_ids:
+            self._collection.delete(ids=target_ids)
+        return len(target_ids)
+
+    def update_metadata_fields(self, ids: list[str], updates: dict[str, Any]) -> None:
+        """Update selected metadata keys on existing Chroma records while preserving others."""
+        if not ids:
+            return
+        raw = self._collection.get(ids=ids, include=["metadatas"])
+        found_ids = list(raw.get("ids") or [])
+        found_metas = list(raw.get("metadatas") or [])
+        new_metas = []
+        for meta in found_metas:
+            merged = dict(meta or {})
+            merged.update(updates)
+            new_metas.append(merged)
+        if found_ids:
+            self._collection.update(ids=found_ids, metadatas=new_metas)
 
     def query(
         self,

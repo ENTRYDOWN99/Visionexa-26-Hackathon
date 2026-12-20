@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import BACKEND_DIR, Settings, get_settings
@@ -55,8 +55,97 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     return engine
 
 
+# Additive column migrations for upgrading older SQLite databases safely.
+_ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("documents", "published_at", "VARCHAR(40)"),
+    ("chunks", "content_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("chunks", "embed_model", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("scholarships", "needs_reverification", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("faq_entries", "needs_reverification", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("checklist_templates", "needs_reverification", "BOOLEAN NOT NULL DEFAULT 0"),
+)
+
+
+def migrate_sqlite_schema(engine: Engine) -> list[str]:
+    """Detect older SQLite schemas and safely add missing additive columns.
+
+    Returns a list of applied ``table.column`` migrations (empty if already current).
+    """
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    applied: list[str] = []
+
+    with engine.begin() as conn:
+        for table_name, col_name, col_ddl in _ADDITIVE_COLUMNS:
+            if table_name not in existing_tables:
+                continue
+            existing_cols = {c["name"] for c in inspector.get_columns(table_name)}
+            if col_name not in existing_cols:
+                conn.execute(
+                    text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl};")
+                )
+                applied.append(f"{table_name}.{col_name}")
+
+        # Rebuild legacy `documents` table if its CHECK constraint lacks 'draft'/'failed'.
+        if "documents" in existing_tables:
+            row = conn.execute(
+                text("SELECT sql FROM sqlite_master WHERE type='table' AND name='documents';")
+            ).fetchone()
+            create_sql = (row[0] or "") if row else ""
+            if "ck_documents_status" in create_sql and "'draft'" not in create_sql:
+                conn.execute(text("PRAGMA foreign_keys=OFF;"))
+                try:
+                    conn.execute(
+                        text(
+                            """
+                            CREATE TABLE documents_new (
+                                doc_id VARCHAR(64) NOT NULL,
+                                filename VARCHAR(512) NOT NULL,
+                                category VARCHAR(32) NOT NULL,
+                                version INTEGER NOT NULL,
+                                status VARCHAR(16) NOT NULL,
+                                chunk_count INTEGER NOT NULL,
+                                content_hash VARCHAR(64) NOT NULL,
+                                uploaded_by VARCHAR(128) NOT NULL,
+                                uploaded_at VARCHAR(40) NOT NULL,
+                                updated_at VARCHAR(40) NOT NULL,
+                                published_at VARCHAR(40),
+                                PRIMARY KEY (doc_id),
+                                CONSTRAINT ck_documents_category CHECK (category IN ('general','scholarship','procedure','support','resource','faq')),
+                                CONSTRAINT ck_documents_status CHECK (status IN ('active','archived','draft','failed'))
+                            );
+                            """
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO documents_new (
+                                doc_id, filename, category, version, status, chunk_count,
+                                content_hash, uploaded_by, uploaded_at, updated_at, published_at
+                            )
+                            SELECT
+                                doc_id, filename, category, version, status, chunk_count,
+                                content_hash, uploaded_by, uploaded_at, updated_at, published_at
+                            FROM documents;
+                            """
+                        )
+                    )
+                    conn.execute(text("DROP TABLE documents;"))
+                    conn.execute(text("ALTER TABLE documents_new RENAME TO documents;"))
+                    conn.execute(
+                        text("CREATE INDEX IF NOT EXISTS ix_documents_content_hash ON documents (content_hash);")
+                    )
+                    applied.append("documents.ck_documents_status")
+                finally:
+                    conn.execute(text("PRAGMA foreign_keys=ON;"))
+
+    return applied
+
+
 def init_db(engine: Engine) -> None:
-    """Create all ORM tables if they do not already exist."""
+    """Create missing ORM tables and apply safe additive column migrations."""
+    migrate_sqlite_schema(engine)
     Base.metadata.create_all(bind=engine)
 
 

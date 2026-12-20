@@ -14,22 +14,36 @@ import sys
 from pathlib import Path
 
 from app.config import Settings, get_settings
+from app.core.doc_workflow import recover_stale_jobs
 from app.core.vectorstore import VectorStore, init_vector_store
 from app.db.session import create_db_engine, init_db
+from sqlalchemy.orm import Session
 
 
 def initialize_app(
     settings: Settings | None = None,
     chroma_path: Path | None = None,
 ) -> tuple[Settings, VectorStore]:
-    """Bootstrap SQLite and ChromaDB, raising immediately on any config mismatch."""
+    """Bootstrap SQLite (migrating older schemas), recover stale jobs, and validate ChromaDB."""
     cfg = settings or get_settings()
     cfg.uploads_dir.mkdir(parents=True, exist_ok=True)
 
     engine = create_db_engine(cfg.database_url)
     init_db(engine)
+    with Session(engine) as session:
+        recovered = recover_stale_jobs(session)
+    if recovered:
+        print(f"STARTUP NOTICE: Marked {recovered} stale queued/processing ingest job(s) as failed.")
 
     store = init_vector_store(settings=cfg, path=chroma_path)
+    ok_state, missing_state = store.check_state_field_coverage()
+    if not ok_state:
+        print(
+            f"STARTUP WARNING: {missing_state} Chroma vector(s) are missing the 'state' metadata field. "
+            "Student queries require state='active' and will skip them until you run: "
+            "python -m scripts.rebuild_index",
+            file=sys.stderr,
+        )
     return cfg, store
 
 

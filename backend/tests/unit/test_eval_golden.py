@@ -25,7 +25,7 @@ def test_golden_set_meets_language_and_oos_minimums() -> None:
         assert isinstance(row["query"], str) and row["query"].strip()
         assert isinstance(row["in_scope"], bool)
         if row["in_scope"]:
-            assert row["expected_doc"] == "mu_bsc_it_sem3_4_syllabus.pdf"
+            assert row["expected_doc"] == "6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf"
             assert isinstance(row["expected_page"], int) and 1 <= row["expected_page"] <= 43
             assert isinstance(row["expected_key_facts"], list) and len(row["expected_key_facts"]) >= 1
         else:

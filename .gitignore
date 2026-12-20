@@ -13,6 +13,7 @@ venv/
 .env
 .env.local
 backend/.env
+TEST_WALKTHROUGH.txt
 
 # Runtime data (git-ignored per architecture)
 backend/data/uploads/*
@@ -22,6 +23,7 @@ backend/data/*.db-wal
 backend/data/*.db-shm
 !backend/data/uploads/.gitkeep
 !backend/data/chroma/.gitkeep
+backend/tests/sample_pdfs/*.pdf
 
 # Frontend / OS / IDE
 node_modules/

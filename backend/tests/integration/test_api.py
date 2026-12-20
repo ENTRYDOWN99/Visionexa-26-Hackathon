@@ -68,6 +68,8 @@ def _substitute_path_params(path: str) -> str:
         .replace("{doc_id}", "fake-id")
         .replace("{scholarship_id}", "fake-id")
         .replace("{faq_id}", "fake-id")
+        .replace("{job_id}", "fake-id")
+        .replace("{version}", "1")
     )
 
 
@@ -197,6 +199,36 @@ def test_end_to_end_chat_ticket_track_and_student_isolation(tmp_path: Path) -> N
         )
         assert reopened.status_code == 200
         assert reopened.json()["status"] == "open"
+
+        # New student endpoints: resources + checklist-templates require student JWT.
+        assert client.get("/api/student/resources").status_code == 401
+        assert client.get("/api/student/checklist-templates").status_code == 401
+        res_r = client.get("/api/student/resources", headers=hdr_a)
+        assert res_r.status_code == 200
+        assert "resources" in res_r.json() and "support" in res_r.json()
+
+        admin_tok = _login(client, "admin@college.edu", "AdminStrongPassword!1")["access_token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+        tpl_create = client.post(
+            "/api/admin/checklist-templates",
+            json={
+                "topic": "exam",
+                "title": "Exam Form Checklist",
+                "items": [{"task": "Verify hall ticket", "required_doc": "ID card"}],
+            },
+            headers=admin_hdr,
+        )
+        assert tpl_create.status_code == 201
+        tpl_list = client.get("/api/student/checklist-templates", headers=hdr_a)
+        assert tpl_list.status_code == 200
+        assert any(t["title"] == "Exam Form Checklist" for t in tpl_list.json())
+
+        # Public available-docs endpoint returns friendly metadata only (no raw filenames or drafts).
+        pub_docs = client.get("/api/documents")
+        assert pub_docs.status_code == 200
+        assert isinstance(pub_docs.json(), list)
+        assert all(".pdf" not in str(d.get("title", "")).lower() for d in pub_docs.json())
+        assert all("doc_id" not in d for d in pub_docs.json())
     finally:
         store.close()
         engine.dispose()

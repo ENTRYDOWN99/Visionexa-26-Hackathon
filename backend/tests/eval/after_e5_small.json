@@ -1,0 +1,67 @@
+{
+  "pdf_filename": "6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf",
+  "model_name": "intfloat/multilingual-e5-small",
+  "dimension": 384,
+  "total_queries": 66,
+  "in_scope_queries": 56,
+  "oos_queries": 10,
+  "ingest_chunks": 98,
+  "scanned_pages": [
+    4,
+    5,
+    17,
+    18,
+    29,
+    30,
+    33
+  ],
+  "flagged_chunks_count": 0,
+  "load_time_s": 12.98,
+  "ingest_time_s": 16.75,
+  "p50_latency_ms": 28.63,
+  "p95_latency_ms": 36.42,
+  "baseline_rss_mb": 112.3,
+  "peak_rss_mb": 1448.1,
+  "ram_delta_mb": 1335.8,
+  "hit_at_1": 0.6071,
+  "hit_at_5": 0.8571,
+  "hit_at_5_by_lang": {
+    "en": 0.9231,
+    "hi": 0.9091,
+    "hinglish": 0.8182,
+    "mixed": 0.8,
+    "mr": 0.8182
+  },
+  "p3_credit_table_hit5": 1.0,
+  "p40_41_slip_hit5": 1.0,
+  "p41_has_both_q1_and_q2_q3": true,
+  "p3_has_markdown_table": true,
+  "in_scope_dist_summary": {
+    "min": 0.1138,
+    "p50": 0.1605,
+    "p90": 0.1845,
+    "max": 0.2095
+  },
+  "oos_dist_summary": {
+    "min": 0.1627,
+    "p50": 0.2041,
+    "p90": 0.219,
+    "max": 0.2379
+  },
+  "distance_overlap": {
+    "overlaps": true,
+    "oos_min": 0.1627,
+    "in_scope_max": 0.2095,
+    "overlap_width": 0.0468,
+    "in_scope_in_overlap_count": 24,
+    "oos_in_overlap_count": 6
+  },
+  "recommended_max_distance": 0.1881,
+  "threshold_metrics": {
+    "max_distance": 0.1881,
+    "in_scope_recall": 0.9464,
+    "in_scope_hit5_at_threshold": 0.8036,
+    "oos_refusal_rate": 0.8,
+    "balanced_accuracy": 0.8732
+  }
+}

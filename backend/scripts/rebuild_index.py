@@ -94,6 +94,10 @@ def rebuild_index(
                             "category": doc.category,
                             "language": "en",
                             "content_hash": doc.content_hash,
+                            "chunk_hash": c.content_hash,
+                            "embed_model": emb.model_name,
+                            "state": "active",
+                            "published_at": doc.published_at or doc.uploaded_at,
                             "uploaded_at": doc.uploaded_at,
                             "flagged": bool(c.flagged),
                         }
@@ -127,6 +131,8 @@ def rebuild_index(
                             "category": "faq",
                             "language": f.language,
                             "content_hash": f.faq_id,
+                            "state": "active",
+                            "published_at": f.verified_at or "",
                             "uploaded_at": f.verified_at or "",
                             "flagged": False,
                         }

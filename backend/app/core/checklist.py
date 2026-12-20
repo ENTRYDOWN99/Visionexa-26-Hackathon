@@ -13,6 +13,7 @@ Constraint: must NOT import streamlit or fastapi.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -20,7 +21,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import Settings, get_settings
+from app.core.embeddings import Embedder
+from app.core.llm import LLMBackendError, LLMClient, create_llm_client
+from app.core.prompts import SYSTEM_CHECKLIST_JSON, build_checklist_user_prompt
 from app.core.safety import InputValidationError, sanitize_text
+from app.core.vectorstore import VectorStore
 from app.db.models import (
     Checklist,
     ChecklistItem,
@@ -239,3 +245,119 @@ def filter_grounded_checklist_steps(
                 }
             )
     return kept
+
+
+def generate_checklist_from_docs(
+    student_id: str,
+    topic: str,
+    *,
+    language: str = "en",
+    session: Session,
+    vectorstore: VectorStore,
+    embedder: Embedder,
+    llm_client: LLMClient | None = None,
+    settings: Settings | None = None,
+) -> ChecklistView:
+    """Generate a personalized, source-grounded checklist from active documents.
+
+    Rules (fail closed):
+    - Only queries ``state="active"`` chunks within ``MAX_DISTANCE``.
+    - Requires an active LLM backend (``PROFILE != 'lite'`` and ``LLM_BACKEND != 'none'``).
+    - Drops every step lacking a valid retrieved ``source_chunk_id`` via
+      ``filter_grounded_checklist_steps``.
+    """
+    cfg = settings or get_settings()
+    clean_topic = sanitize_text(topic)
+    if not clean_topic or len(clean_topic) < 3:
+        raise InputValidationError("Please enter a procedure or topic (at least 3 characters).")
+
+    query_vec = embedder.embed_query(clean_topic)
+    raw_hits = vectorstore.query(
+        query_embedding=query_vec,
+        n_results=cfg.top_k_retrieve,
+        where={"state": "active"},
+    )
+    kept_hits = [h for h in raw_hits if h["distance"] <= cfg.max_distance][: cfg.top_k_use]
+    if not kept_hits:
+        raise InputValidationError(
+            "No matching verified institutional documents were found for that topic."
+        )
+
+    client = llm_client
+    if client is None:
+        if cfg.profile == "lite" or cfg.llm_backend == "none":
+            raise InputValidationError(
+                "AI checklist generation requires PROFILE=lite_plus with an active LLM backend."
+            )
+        client = create_llm_client(cfg)
+
+    user_prompt = build_checklist_user_prompt(
+        clean_topic,
+        kept_hits,
+        target_language=language or "en",
+    )
+    try:
+        resp = client.generate(
+            SYSTEM_CHECKLIST_JSON,
+            user_prompt,
+            timeout_s=cfg.generation_timeout_s,
+        )
+    except LLMBackendError as exc:
+        raise InputValidationError(f"Checklist generation failed: {exc}") from exc
+
+    raw_text = resp.text.strip()
+    if raw_text.startswith("```"):
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE).strip()
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise InputValidationError("Model returned invalid checklist JSON. Please try again.") from exc
+
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("steps"), list):
+        raise InputValidationError("Model output missing checklist steps.")
+
+    retrieved_ids = {str(h["chunk_id"]) for h in kept_hits}
+    grounded_steps = filter_grounded_checklist_steps(parsed["steps"], retrieved_ids)
+    if not grounded_steps:
+        raise InputValidationError(
+            "No source-grounded steps could be verified from the documents for this topic."
+        )
+
+    title = sanitize_text(str(parsed.get("title") or "")) or f"{clean_topic[:80]} Checklist"
+    hits_by_id = {str(h["chunk_id"]): h for h in kept_hits}
+    used_sources = [
+        {
+            "chunk_id": cid,
+            "filename": (hits_by_id[cid].get("metadata") or {}).get("filename"),
+            "page": (hits_by_id[cid].get("metadata") or {}).get("page"),
+        }
+        for cid in sorted({s["source_chunk_id"] for s in grounded_steps if s["source_chunk_id"] in hits_by_id})
+    ]
+
+    cl_id = uuid.uuid4().hex[:16]
+    cl = Checklist(
+        checklist_id=cl_id,
+        student_id=student_id,
+        topic=clean_topic[:120],
+        title=title[:250],
+        sources_json=json.dumps(used_sources),
+        created_at=utc_now_iso(),
+    )
+    session.add(cl)
+    session.flush()
+
+    for idx, step in enumerate(grounded_steps, start=1):
+        session.add(
+            ChecklistItem(
+                item_id=uuid.uuid4().hex[:16],
+                checklist_id=cl_id,
+                position=idx,
+                task=step["task"][:500],
+                required_doc=step["required_doc"][:250],
+                done=False,
+                done_at=None,
+            )
+        )
+    session.commit()
+    session.refresh(cl)
+    return _to_checklist_view(cl)
