@@ -1,141 +1,527 @@
-# AI Student Assistance Platform
+# AI Student Assistance Platform — Project Overview
 
-Zero-cost, offline-first institutional Q&A, recommendation, checklist, and staff-escalation platform built with open-source software only.
+> A complete product, architecture, API, workflow, UI wireframe, and setup guide for `student-assist`.
+> Jump straight to [Setup Instructions](#11-setup-instructions) to run the platform locally.
 
-## Status: All 8 Milestones + Daily Document Workflow Complete
+---
 
-- **Milestone 1:** Repository skeleton, pinned dependencies, typed config, SQLite ORM schema (WAL + foreign keys + automatic schema migration, including rebuilding legacy `ck_documents_status` constraints to allow `draft`/`failed`), ChromaDB `institutional_docs` (`cosine`, `embedding_function=None`, startup mismatch guard + `state` metadata coverage check).
-- **Milestone 2:** PDF ingestion (`pypdf` magic-byte check, size cap, encryption rejection, UUID filenames, SHA-256 idempotent re-ingest, `pdfplumber` compact data-grid table replacement, cross-page continuation handling, page-boundary `RecursiveCharacterTextSplitter(1000, 150)`, heading prepend, sparse-page flag, injection-phrase flag, versioning, deletion) + `scripts/benchmark_embeddings.py`.
-- **Milestone 3:** Unified RAG pipeline (`core/rag.py`), safety/sanitization/multilingual sensitive keywords/PII redaction (`core/safety.py`), allow-listed Chroma filters (strictly requiring `state="active"` for students), two-level distance policy (`CONFIDENT_DISTANCE` / `MAX_DISTANCE`), server-side citation & numeric grounding verifiers, `chat_logs`.
-- **Milestone 4:** Ticket state machine & event timelines (`core/tickets.py`), opt-in My Space access codes (SHA-256 hashed, shown once, rate-limited), staff ticket board, and Streamlit sprint UI (`sprint_ui/streamlit_app.py`).
-- **Milestone 5:** 66-item multilingual real-PDF golden set (`backend/tests/eval/golden_set.jsonl`), 12-item canary set (`backend/tests/eval/canary.jsonl`), offline evaluation runner (`backend/scripts/eval_retrieval.py`), and data-driven `CONFIDENT_DISTANCE` / `MAX_DISTANCE` tuning.
-- **Milestone 6:** Verified SQL scholarships (`Save`/`Applied`/`Dismiss`), template-based checklists, FAQ vector lifecycle (`faq:{faq_id}:v1:0`), full Student & Staff dashboards (`core/dashboard.py`), `scripts/rebuild_index.py` (sets `state="active"`), Tesseract OCR status check, and optional `lite_plus` scaffolding (`core/prompts.py`, `core/translate.py`, `core/llm.py`, `scripts/benchmark_llm.py`).
-- **Milestone 7:** FastAPI thin wrappers under `/api` with Argon2id + JWT access/refresh tokens, `users` table, default-deny RBAC, uniform `{"error":{"code","message"}}` errors, CORS allow-list, security headers, rate limits, and automated `/api/admin/*` RBAC tests.
-- **Milestone 8:** React + Vite + TypeScript + Tailwind frontend (`frontend/`), `docker-compose.yml` + Dockerfiles + Nginx config, WAL-safe backup & restore script (`backend/scripts/backup.ps1`, **restore tested**), GitHub Actions CI (`.github/workflows/ci.yml`), and go-live checklist below.
-- **Daily Document Update Workflow (`core/doc_workflow.py`):** Draft/publish pipeline, single-job ingest lock (always released in `try/finally`, stale `queued`/`processing` jobs marked `failed` on startup), incremental vector reuse by `(embed_model, chunk_hash)`, change summary (pages added/changed/removed, chunk delta warning, `scanned_pages`, flagged chunks), canary gate, admin-only draft preview, atomic publish with rollback, `restore_version()` rollback with stored PDF SHA-256 verification, `VERSION_RETENTION`, `needs_reverification` flagging for dependent scholarships/FAQs/checklists, identical-file no-op / restore hint, and `published_at` dates on student-facing sources.
+## 1. What This Project Is About
 
-## Daily Document Update & Canary Gate
+**AI Student Assistance Platform** is a **zero-cost, offline-first, institutional Q&A, scholarship discovery, checklist, and human-escalation platform** built exclusively with permissive open-source software.
 
-- **Draft isolation:** Uploaded PDFs become `draft` versions stored in the same Chroma collection with `state="draft"`. Student search always requires `state="active"`; only admin preview queries `state="draft"`.
-- **Single ingest lock:** Only one ingest job runs at a time (`_INGEST_LOCK`), guarded by `try/finally` so exceptions never leak the lock. On server/Streamlit startup, `recover_stale_jobs()` marks any jobs left in `queued` or `processing` as `failed`.
-- **Canary gate (`backend/tests/eval/canary.jsonl`):** Runs against the draft **when the draft is created/indexed** and stores its output in `DocumentVersion.canary_results_json` (including `"matched_by": "page" | "facts" | None`). `publish_draft()` reads that stored result and does **not** re-run the canary at publish time — if canary rules or `canary.jsonl` change, delete the existing draft and re-upload the PDF to re-evaluate it.
-  - A canary question **passes** if either `expected_page` is in the retrieved pages (`matched_by="page"`) **OR** at least one single retrieved chunk contains **all** `expected_key_facts` after lowercasing and collapsing whitespace (`matched_by="facts"`). Facts split across different chunks do not pass.
-  - Publishing is blocked when the draft has zero chunks, is encrypted, or exceeds `CANARY_MAX_FAIL` (default `2`) failures. Admins can override only with an explicit reason, which is audit-logged.
-  - `MAX_DISTANCE` is never modified automatically; distance drift only emits a warning (`drift_warning`).
-- **Admin UI & API:** Available in the Streamlit **Admin Documents** tab (including upload error reporting and a **Recent ingest jobs** panel) and under `/api/admin/documents/...` (`draft`, `jobs/{job_id}`, `{doc_id}/versions`, `{doc_id}/versions/{version}/{preview,publish,restore}`, `DELETE {doc_id}/versions/{version}`).
+It helps colleges and universities answer student questions in **English (`en`), Hindi (`hi`), Marathi (`mr`), and romanized Hinglish**, backed strictly by **verified institutional PDFs and staff-curated FAQs** — running locally on CPU without paid cloud APIs, external LLM subscriptions, or student data leaving campus.
 
-## Important Limits (`PROFILE=lite`)
+---
 
-- `PROFILE=lite` (default) runs **without an LLM**. It performs retrieval-only answers, showing verified passages as **Original text** with filename, page, and snippet, plus a **Talk to staff** escalation button.
-- In `lite`, multilingual support is delivered via:
-  1. Multilingual vector retrieval,
-  2. UI labels translated into languages listed in `UI_LANGUAGES` (`en`, `hi`, `mr`), and
-  3. Staff-written, verified simple-language FAQ entries (`faq_entries` table, `category="faq"`).
-- **Generated "Explain simpler" explanations and machine-translated replies are NOT available in `lite`.** They require optional `PROFILE=lite_plus`, enabled only after `scripts/benchmark_llm.py` proves a candidate model fits `LLM_RAM_BUDGET_GB` and latency targets. No LLM weights were downloaded.
-- **Tesseract OCR:** Not installed on this laptop (`check_tesseract_status()` returns `installed=False`); scanned PDFs are flagged in `scanned_pages` for admin review.
+## 2. What Was the Problem
 
-## Single-Process Warning (ChromaDB)
+Colleges and students face recurring operational and trust gaps:
 
-Always run **exactly ONE** API/writer process (`uvicorn ... --workers 1`). ChromaDB's `PersistentClient` is not safe across multiple concurrent processes accessing the same `CHROMA_PATH`.
+1. **Fragmented, hard-to-search notices & syllabi:** Critical rules (passing percentages, credit tables, internal/external splits, exam forms, scholarship deadlines, practical slips) are buried inside long PDFs and multi-page tables.
+2. **Language barriers:** Many students prefer asking in Hindi, Marathi, or Hinglish, while official circulars are usually published in formal English.
+3. **Unreliable / hallucinating chatbots:** Generic LLM chatbots invent policy numbers, dates, and eligibility criteria — unacceptable for academic or financial rules — and send student questions to third-party APIs.
+4. **High repetitive workload for staff:** Administrative staff repeatedly answer identical routine questions while urgent/sensitive cases (ragging, harassment, mental health, fee disputes) risk getting lost in general queues.
+5. **Risky document updates:** Overwriting a live syllabus or notice directly can break student answers mid-semester with no preview, quality check, rollback, or tracking of dependent FAQs/scholarships.
+6. **Budget & privacy constraints:** Public and smaller institutions often cannot afford GPU servers, SaaS licenses, or forced student accounts.
 
-## Measured Laptop Benchmarks (CPU-only, `HF_HUB_OFFLINE=1`, real PDF, 66-item golden set)
+---
 
-Evaluated on `6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf` (`98` chunks, `scanned_pages=[4, 5, 17, 18, 29, 30, 33]`, `flagged_chunks=0`, `p3_credit_table_hit5=100%`, `p40_41_slip_hit5=100%`; raw reports in `backend/tests/eval/after_{e5_small,bge_m3}.json`):
+## 3. What Was the Solution
 
-| Metric | `intfloat/multilingual-e5-small` (384-dim) | `BAAI/bge-m3` (1024-dim) |
-|---|---:|---:|
-| Cold offline load | **12.98 s** | 13.46 s |
-| Ingest (43-page real PDF) | **16.75 s** | 110.48 s |
-| Query latency (`p50` / `p95`) | **28.63 / 36.42 ms** | 233.13 / 257.32 ms |
-| Peak RSS (`RAM delta`) | **1448.1 MB** (`+1335.8 MB`) | 2187.3 MB (`+2074.6 MB`) |
-| `hit@1` / **`hit@5`** | 60.71% / **85.71%** | **69.64%** / 83.93% |
-| Tuned `MAX_DISTANCE` | `0.1881` | **`0.4948`** |
-| Recall / OOS refusal @ tuned | **94.64%** / 80.00% | 91.07% / **90.00%** |
-| Balanced accuracy @ tuned | 87.32% | **90.54%** |
+We built a **grounded, retrieval-first platform** (`PROFILE=lite` default, no LLM required) paired with a safe human-in-the-loop workflow:
 
-**Data-driven laptop recommendation (PROVISIONAL):**
-- Active `backend/.env` is configured with `EMBED_MODEL=BAAI/bge-m3`, `EMBED_DIM=1024`, **`CONFIDENT_DISTANCE=0.4604` (PROVISIONAL)**, and **`MAX_DISTANCE=0.4948` (PROVISIONAL)** (real-PDF values).
-  - `distance <= CONFIDENT_DISTANCE`: normal answer (`confidence="high"`).
-  - `CONFIDENT_DISTANCE < distance <= MAX_DISTANCE`: answerable with a **"not sure, please check with staff"** notice and **Talk to staff** ticket button (`confidence="low"`, `needs_human=True`).
-  - `distance > MAX_DISTANCE`: refused (`answerable=False`, `confidence="none"`, offers ticket).
-- Alternative lighter model: `EMBED_MODEL=intfloat/multilingual-e5-small`, `EMBED_DIM=384` (7–8× faster, ~740 MB lower RAM, wider relative overlap). If you switch models in `.env`, run `python -m scripts.rebuild_index` (sets `state="active"` on all rebuilt vectors).
+- **Strict Grounding (Zero Hallucination by Design):** Answers return verified **Original text** passages with exact `filename`, `page`, and version `published_at` date. Server-side verifiers enforce citation and numeric grounding; out-of-scope questions are refused instead of guessed.
+- **Two-Level Distance Confidence Policy:**
+  - `distance <= CONFIDENT_DISTANCE` (`0.4604` provisional for `BAAI/bge-m3`): confident answer.
+  - `CONFIDENT_DISTANCE < distance <= MAX_DISTANCE` (`0.4948` provisional): answerable with a *"not sure, please check with staff"* warning + ticket escalation button.
+  - `distance > MAX_DISTANCE`: refused cleanly with **Talk to staff**.
+- **Safety & Privacy First:** Input sanitization, injection-phrase detection, multilingual sensitive-keyword screening (escalates immediately with `EMERGENCY_CONTACT`), and PII redaction before writing `chat_logs`.
+- **Safe Daily Document Updates:** New PDF uploads enter as isolated **`draft`** versions (`state="draft"` in Chroma), reuse unchanged chunk embeddings incrementally, generate a page-level change summary, pass a **page-or-single-chunk-facts canary gate** (`tests/eval/canary.jsonl`), allow admin-only preview, and publish atomically with instant rollback and dependent item re-verification flags.
+- **Opt-In Continuity (No Forced Login):** Students can ask anonymously and track tickets via a public code (`TKT-XXXX-XXXX`), or optionally create a **My Space** profile secured by a one-time access code (only its SHA-256 hash is stored).
+- **100% Free & Offline-Capable:** Runs locally on Windows or Linux CPU with `HF_HUB_OFFLINE=1` using SQLite (WAL) + single-collection ChromaDB (`cosine`) + Streamlit pilot UI or React + FastAPI production stack.
 
-## Dependency Licenses
+---
 
-Verified from installed package metadata in `backend/.venv` (all permissive open-source licenses):
+## 4. Who Are the Users & What They Will Do
 
-| Package | Version | License |
+| User Role | Auth Mechanism | What They Can Do |
 |---|---|---|
-| `argon2-cffi` | `25.1.0` | MIT |
-| `chromadb` | `1.5.9` | Apache-2.0 (`Apache Software License`) |
-| `fastapi` | `0.168.3` | MIT |
-| `langchain-text-splitters` | `1.2.0` | MIT |
-| `pdfplumber` | `0.11.11` | MIT |
-| `psutil` | `7.2.2` | BSD-3-Clause |
-| `pydantic` | `2.14.4` | MIT |
-| `pydantic-settings` | `2.16.4` | MIT |
-| `pyjwt` | `2.15.1` | MIT |
-| `pypdf` | `7.4.2` | BSD-3-Clause |
-| `pytest` | `9.2.0` | MIT |
-| `python-dotenv` | `1.2.4` | BSD-3-Clause |
-| `sentence-transformers` | `6.3.0` | Apache-2.0 |
-| `sqlalchemy` | `2.1.10` | MIT |
-| `streamlit` | `1.68.0` | Apache-2.0 |
-| `torch` (CPU) | `2.16.0+cpu` | SPDX: `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib` |
-| `uvicorn` | `0.58.0` | BSD-3-Clause |
-| `BAAI/bge-m3` (model) | HF cached | MIT |
-| `intfloat/multilingual-e5-small` (model) | HF cached | MIT |
-| `react`, `react-dom`, `vite`, `tailwindcss`, `typescript` | `frontend/package.json` | MIT / Apache-2.0 (verify via `npm ls` / license checker on server stage) |
+| **Student (Anonymous / Public)** | None required | Ask questions in `en`/`hi`/`mr`/Hinglish filtered by category; view verified passages with filename, page, and publish date; give feedback; escalate to a support ticket; track ticket status & timeline using a `TKT-...` public code. |
+| **Student (Opt-in "My Space")** | One-time access code → JWT (`role="student"`) | Everything above, plus view personal overview dashboard, browse matched **verified scholarships** (`Save` / `Applied` / `Dismiss`), start & check off **process checklists**, view/reply to only their own tickets. |
+| **Staff** | Email + Argon2id password → JWT (`role="staff"`) | View staff analytics dashboard; triage ticket board (sensitive & aged tickets prioritized); reply, assign, and transition ticket statuses; view documents, scholarships, FAQs, and checklist templates; verify scholarships and FAQs. |
+| **Admin** | Email + Argon2id password → JWT (`role="admin"`) | Everything Staff can do, plus upload PDF **drafts**, monitor ingest jobs, inspect change summaries & canary results, **preview drafts**, **publish** (or override blocked canary with logged reason), **restore/rollback** archived versions, delete non-active versions or whole documents, create scholarships/checklist templates, and delete FAQs. |
 
-## Sole Test Document
+---
 
-All scripts, evaluations, benchmarks, and canary checks read exclusively from **`SAMPLE_PDF_PATH`** (default: `backend/tests/sample_pdfs/6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf`). The synthetic corpus (`tests/eval/corpus.py`) has been removed, and every script fails with a clear error if `SAMPLE_PDF_PATH` is missing. *(Test PDFs matching `backend/tests/sample_pdfs/*.pdf` are git-ignored.)*
+## 5. Core Functionalities
 
-### How to upload the test PDF
-1. **Via Streamlit (laptop pilot):** Open the **Admin Documents** tab, unlock with `ADMIN_PASSWORD`, choose `6.9-N-B.Sc.-Information-Technology-Sem.-III-IV_MAJOR.pdf`, select category `general` and language `en`, click **Upload Draft**, inspect the change summary, canary results, and **Preview draft**, then click **Publish Draft**.
-2. **Via FastAPI (server stage):** Authenticate as an `admin` user at `POST /api/auth/login`, then upload multipart form data (`file`, `category=general`, `language=en`) to `POST /api/admin/documents/draft`, poll `GET /api/admin/documents/jobs/{job_id}`, and publish via `POST /api/admin/documents/{doc_id}/versions/{version}/publish`.
+1. **Multilingual Grounded Q&A (`core/rag.py`)**
+   - Supports `en`, `hi`, `mr`, and Hinglish via `BAAI/bge-m3` (1024-dim, active default) or `intfloat/multilingual-e5-small` (384-dim).
+   - Category allow-list filtering (`general`, `scholarship`, `procedure`, `support`, `resource`, `faq`).
+   - Strictly queries `state="active"` vectors for students — draft and archived content is never exposed.
+   - Records thumbs-up/down feedback linked to redacted `chat_logs`.
+2. **Safety, Escalation & PII Redaction (`core/safety.py`)**
+   - Strips control/invisible characters and enforces length caps.
+   - Detects prompt-injection phrases inside uploaded PDFs (flagged per chunk) and user queries.
+   - Screens multilingual triggers (`ragging`, `harassment`, `mental_health`, `fee_dispute`) to escalate immediately with emergency contact details.
+   - Redacts emails, phone numbers, PAN, and ID-like tokens before logging.
+3. **PDF Ingestion & Smart Parsing (`core/ingest.py`)**
+   - Magic-byte check, file size cap, encryption rejection, UUID-suffixed stored filenames.
+   - `pdfplumber` compact data-grid table extraction (converts structured tables such as credit tables into Markdown).
+   - Cross-page continuation handling for split items across page boundaries.
+   - Page-boundary chunking (`RecursiveCharacterTextSplitter(1000, 150)`) with heading prepend and sparse/scanned page detection (`scanned_pages`).
+4. **Daily Document Lifecycle (`core/doc_workflow.py`)**
+   - Draft creation with background job tracking (`queued` → `processing` → `ready` / `failed`), serialized by a `try/finally`-guarded process-wide `_INGEST_LOCK`.
+   - Startup `recover_stale_jobs()` marks interrupted `queued`/`processing` jobs as `failed`.
+   - Incremental vector reuse via per-chunk `sha256(embed_model + '\x00' + text)`.
+   - Change summary (pages added/changed/removed, chunk delta warning, `scanned_pages`, flagged chunks).
+   - **Canary quality gate** (`tests/eval/canary.jsonl`, stored at draft creation time): passes per question if `expected_page` matches **OR** a single chunk contains all `expected_key_facts`; blocks publish above `CANARY_MAX_FAIL` unless admin overrides with an audit-logged reason; emits drift warnings without altering `MAX_DISTANCE`.
+   - Identical file handling (no-op if matching active; offers Restore if matching archived).
+   - Atomic publish with automatic rollback on failure; `restore_version()` verifies stored PDF SHA-256; enforces `VERSION_RETENTION`.
+   - Automatically flags dependent scholarships, FAQs, and checklist templates as `needs_reverification` on publish/rollback (never deletes them).
+5. **Tickets & Escalation (`core/tickets.py`)**
+   - Strict ticket lifecycle state machine with event timelines (`created`, replies, status changes, assignee updates).
+   - Public code lookup (`TKT-...`) + rate-limited My Space access-code authentication.
+   - Staff board automatically sorts sensitive cases first and flags aged tickets.
+6. **Scholarships, FAQs & Checklists (`core/recommend.py`, `core/dashboard.py`, `core/checklist.py`)**
+   - Verified SQL scholarships matched against opt-in student profiles with deadline/closes-soon indicators and `saved`/`applied`/`dismissed` tracking.
+   - Staff-written verified simple-language FAQs indexed into Chroma (`category="faq"`).
+   - Reusable process checklist templates converted into per-student interactive progress checklists.
+7. **Security, Operations & Optional `lite_plus`**
+   - Argon2id password hashing, JWT access/refresh tokens, default-deny RBAC on all `/api/student/*` and `/api/admin/*` endpoints.
+   - Uniform error envelope `{"error": {"code": "...", "message": "..."}}`, strict CORS allow-list, security headers, `Cache-Control: no-store` on private routes, IP rate limiting.
+   - WAL-safe backup & restore script (`backend/scripts/backup.ps1`), index rebuild (`scripts/rebuild_index.py`), offline retrieval evaluator (`scripts/eval_retrieval.py`), and benchmarking scripts.
+   - Optional `PROFILE=lite_plus` scaffolding (`prompts.py`, `translate.py`, `llm.py`) ready if a local LLM passes hardware benchmarks.
 
-## Running Locally (PowerShell, from `student-assist/backend/`)
+---
+
+## 6. Workflow Diagrams
+
+### 6.1 Student Question, Safety & Escalation Flow
+
+```mermaid
+flowchart TD
+    A["Student asks question (en / hi / mr / Hinglish)"] --> B["Sanitize & validate input"]
+    B --> C{"Sensitive keyword detected?"}
+    C -- Yes --> D["Immediate escalation + show EMERGENCY_CONTACT"]
+    D --> E["Offer 'Talk to staff' ticket"]
+    C -- No --> F["Embed query (offline CPU model)"]
+    F --> G["ChromaDB cosine search (filter: state='active' + optional category)"]
+    G --> H{"Top distance check"}
+    H -- "> MAX_DISTANCE" --> I["Refuse cleanly (confidence='none') + offer ticket"]
+    H -- "CONFIDENT < d <= MAX" --> J["Show Original text + 'Not sure, check with staff' notice (confidence='low')"]
+    H -- "<= CONFIDENT_DISTANCE" --> K["Show verified Original text passages + filename, page, published_at (confidence='high')"]
+    J --> L["Redact PII -> log to chat_logs"]
+    K --> L
+    I --> L
+    L --> M{"Student satisfied?"}
+    M -- Yes --> N["Optional thumbs-up feedback"]
+    M -- No / Needs help --> E
+    E --> O["Ticket created (TKT-XXXX-XXXX) -> Track anytime"]
+```
+
+### 6.2 Admin Daily Document Update Workflow (Draft → Canary → Publish → Rollback)
+
+```mermaid
+flowchart TD
+    U["Admin uploads PDF"] --> V["Validate magic bytes, size, encryption, SHA-256"]
+    V --> W{"Matches existing PDF hash?"}
+    W -- "Active version" --> W1["No-op ('unchanged')"]
+    W -- "Archived version" --> W2["Prompt Restore instead of new version"]
+    W -- "New / Changed" --> L["Acquire _INGEST_LOCK (try/finally safe)"]
+    L --> J["Create DocumentVersion (draft) + IngestJob (queued)"]
+    J --> E["Extract text, pdfplumber tables & page hashes"]
+    E --> R["Compute chunk_hash -> reuse matching vectors, embed only new/changed chunks"]
+    R --> C["Upsert draft vectors (state='draft') to Chroma"]
+    C --> S["Build change summary (pages added/changed/removed, delta %, scanned_pages, flags)"]
+    S --> G["Run canary gate (canary.jsonl): pass if expected_page OR 1 chunk has all key facts"]
+    G --> ST["Store canary_results_json, release _INGEST_LOCK, job='ready'"]
+    ST --> P{"Admin reviews & previews draft"}
+    P -- "Preview only" --> PV["Query strictly state='draft'"]
+    P -- "Delete draft" --> DEL["Remove draft vectors, rows & PDF"]
+    P -- "Publish" --> B{"Canary blocked?"}
+    B -- "Yes, no override reason" --> BLK["Blocked (409 canary_blocked)"]
+    B -- "Yes, override + reason" --> OV["Audit-log canary_override"]
+    OV --> PUB
+    B -- No --> PUB["Atomic publish: flip draft->active, SQL commit, archive prev, flag dependents needs_reverification"]
+    PUB -- "Failure injected / error" --> RB["Rollback: revert draft vectors to state='draft', old active stays live"]
+    PUB -- Success --> CLEAN["Delete old active vectors from Chroma + apply VERSION_RETENTION"]
+```
+
+### 6.3 Ticket Lifecycle State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> open : Student / system creates ticket
+    open --> in_review : Staff / admin assigns or reviews
+    open --> resolved : Staff / admin resolves (reply required)
+    in_review --> resolved : Staff / admin resolves (reply required)
+    resolved --> open : Student follow-up reply
+```
+
+*(Sensitive tickets always sort to the top of the staff board; aged tickets display warning badges.)*
+
+---
+
+## 7. API Endpoints Reference
+
+Base prefix: `/api`. All error responses follow `{"error": {"code": "...", "message": "..."}}`.
+Run Uvicorn with **`--workers 1`** for ChromaDB single-process safety.
+
+### 7.1 Public, Auth, Chat & Ticket Tracking (`routes_public.py`)
+
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/api/health` | Public | Server status, active profile, embed model, distance space, vector count (exempt from rate limit). |
+| `POST` | `/api/auth/login` | Public | Staff/admin email + password login; returns JWT access & refresh tokens. |
+| `POST` | `/api/auth/refresh` | Refresh JWT | Exchange valid refresh token for a new access token. |
+| `POST` | `/api/student/profile` | Public | Create opt-in student profile; returns one-time `access_code` + student JWT. |
+| `POST` | `/api/student/access-login` | Public (rate-limited) | Exchange student access code for student JWT. |
+| `POST` | `/api/chat` | Public | Submit multilingual student question; returns grounded answer, confidence, passages, sources, or escalation. |
+| `POST` | `/api/feedback` | Public | Record student feedback on a `chat_logs` entry. |
+| `POST` | `/api/tickets` | Public / Optional Student JWT | Create a support ticket (linked to student if JWT supplied); returns `public_code`. |
+| `GET` | `/api/tickets/track/{public_code}` | Public | Track ticket status and event timeline by `TKT-...` code. |
+
+### 7.2 Authenticated Student — My Space (`routes_student.py`, default-deny `role="student"`)
+
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/api/student/overview` | `student` | Open tickets, counts, checklists, and saved scholarships summary. |
+| `GET` | `/api/student/tickets` | `student` | List only the authenticated student's tickets. |
+| `GET` | `/api/student/tickets/{ticket_id}` | `student` | Detail view for one owned ticket (404/403 if not owned). |
+| `POST` | `/api/student/tickets/{ticket_id}/reply` | `student` | Post a reply on an owned ticket. |
+| `GET` | `/api/student/recommendations` | `student` | Verified scholarships matched against the student's profile. |
+| `POST` | `/api/student/recommendations/{scholarship_id}/status` | `student` | Mark scholarship as `saved`, `applied`, or `dismissed`. |
+| `GET` | `/api/student/checklists` | `student` | List the student's active checklists and item completion. |
+| `POST` | `/api/student/checklists/from-template/{template_id}` | `student` | Start a personal checklist from a staff template. |
+| `PATCH` | `/api/student/checklists/{checklist_id}/items/{item_id}` | `student` | Toggle completion state of an owned checklist item. |
+
+### 7.3 Staff & Admin (`routes_admin.py`, default-deny RBAC)
+
+| Method | Endpoint | Role | Purpose |
+|---|---|---|---|
+| `GET` | `/api/admin/dashboard` | `staff`, `admin` | Staff operational metrics and analytics summary. |
+| `GET` | `/api/admin/tickets` | `staff`, `admin` | List all tickets (optional `status_filter`), sensitive/aged prioritized. |
+| `PATCH` | `/api/admin/tickets/{ticket_id}` | `staff`, `admin` | Reply, assign, or change status of a ticket. |
+| `GET` | `/api/admin/documents` | `staff`, `admin` | List documents and active metadata. |
+| `POST` | `/api/admin/documents` | `admin` | Direct PDF ingest endpoint (legacy/immediate). |
+| `DELETE` | `/api/admin/documents/{doc_id}` | `admin` | Delete document, chunks, and Chroma vectors. |
+| `POST` | `/api/admin/documents/draft` | `admin` | Upload PDF as **draft** (`202 Accepted`); queues background ingest job. |
+| `GET` | `/api/admin/documents/jobs/{job_id}` | `admin` | Poll ingest job status, progress, reused/embedded counts, and errors. |
+| `GET` | `/api/admin/documents/{doc_id}/versions` | `admin` | Full version history with change summaries and canary results. |
+| `POST` | `/api/admin/documents/{doc_id}/versions/{version}/preview` | `admin` | Ask a preview question scoped strictly to one draft version. |
+| `POST` | `/api/admin/documents/{doc_id}/versions/{version}/publish` | `admin` | Atomically publish a draft (supports explicit audit-logged `override_canary` + `override_reason`). |
+| `POST` | `/api/admin/documents/{doc_id}/versions/{version}/restore` | `admin` | Verify stored PDF SHA-256 and rollback/re-publish an archived version. |
+| `DELETE` | `/api/admin/documents/{doc_id}/versions/{version}` | `admin` | Delete a non-active (`draft`, `archived`, or `failed`) version. |
+| `GET` | `/api/admin/scholarships` | `staff`, `admin` | List all scholarships (verified and unverified). |
+| `POST` | `/api/admin/scholarships` | `admin` | Create a scholarship record. |
+| `POST` | `/api/admin/scholarships/{scholarship_id}/verify` | `staff`, `admin` | Mark a scholarship verified (visible to students). |
+| `GET` | `/api/admin/faqs` | `staff`, `admin` | List all FAQ entries. |
+| `POST` | `/api/admin/faqs` | `staff`, `admin` | Create an FAQ entry (indexed only once verified). |
+| `POST` | `/api/admin/faqs/{faq_id}/verify` | `staff`, `admin` | Verify and index an FAQ entry into Chroma (`category="faq"`). |
+| `DELETE` | `/api/admin/faqs/{faq_id}` | `admin` | Delete an FAQ entry and remove its vector. |
+| `GET` | `/api/admin/checklist-templates` | `staff`, `admin` | List checklist templates. |
+| `POST` | `/api/admin/checklist-templates` | `admin` | Create a reusable checklist template. |
+
+---
+
+## 8. Tech Stack
+
+| Layer | Technology / Library | Version | Role |
+|---|---|---|---|
+| **Runtime** | Python | `3.12.13` | Backend, ingestion, RAG, evaluation |
+| **API Framework** | FastAPI + Uvicorn | `0.168.3` / `0.58.0` | Thin HTTP wrappers (`--workers 1`), OpenAPI |
+| **Validation / Config** | Pydantic + `pydantic-settings` + `python-dotenv` | `2.14.4` / `2.16.4` / `1.2.4` | Typed settings, request/response schemas |
+| **Auth / Security** | `argon2-cffi` + `pyjwt` | `25.1.0` / `2.15.1` | Argon2id password hashing, JWT RBAC |
+| **Relational DB** | SQLite (WAL + FK) via SQLAlchemy | `2.1.10` | 17 relational tables + auto schema migration |
+| **Vector DB** | ChromaDB (`PersistentClient`, `cosine`) | `1.5.9` | Single `institutional_docs` collection |
+| **Embeddings** | `sentence-transformers` + CPU PyTorch | `6.3.0` / `2.16.0+cpu` | Local offline embeddings (`BAAI/bge-m3` 1024-dim / `multilingual-e5-small` 384-dim) |
+| **PDF & Chunking** | `pypdf` + `pdfplumber` + `langchain-text-splitters` | `7.4.2` / `0.11.11` / `1.2.0` | PDF validation, table extraction, page-boundary splitting |
+| **Pilot UI** | Streamlit | `1.68.0` | Rapid single-process laptop pilot UI (`sprint_ui/`) |
+| **Production UI** | React + TypeScript + Vite + Tailwind CSS | `19` / `5.7` / `6.2` / `4` | SPA web frontend (`frontend/`) |
+| **Testing & Ops** | `pytest`, `psutil`, PowerShell backup, Docker Compose, GitHub Actions | `9.2.0` / `7.2.2` | 81 automated tests, WAL backups, CI, container deploy |
+
+---
+
+## 9. System Design & Architecture
+
+### 9.1 High-Level Architecture
+
+```mermaid
+flowchart LR
+    subgraph Clients["Clients"]
+        STU["Student Browser<br/>(Help Chat / Track / My Space)"]
+        ADM["Staff / Admin Browser<br/>(Docs / Catalog / Tickets)"]
+    end
+
+    subgraph Presentation["Presentation Layer"]
+        FE["React + Vite + Tailwind<br/>(Production UI)"]
+        ST["Streamlit Sprint UI<br/>(Laptop Pilot)"]
+    end
+
+    subgraph API["API Layer (single process, --workers 1)"]
+        FA["FastAPI<br/>routes_public / routes_student / routes_admin<br/>RBAC + Rate Limit + Security Headers"]
+    end
+
+    subgraph Core["Shared Core (app/core — no UI/API imports)"]
+        RAG["rag.py + safety.py"]
+        WF["doc_workflow.py + ingest.py"]
+        TK["tickets.py + checklist.py"]
+        REC["recommend.py + dashboard.py"]
+        EMB["embeddings.py<br/>(HF_HUB_OFFLINE=1, CPU)"]
+    end
+
+    subgraph Storage["Local Persistent Storage"]
+        SQL["SQLite (WAL + FK)<br/>17 tables"]
+        CHR["ChromaDB<br/>institutional_docs (cosine)"]
+        PDF["Versioned PDFs<br/>(backend/data/uploads/)"]
+    end
+
+    STU --> FE
+    ADM --> FE
+    STU --> ST
+    ADM --> ST
+    FE --> FA
+    FA --> RAG & WF & TK & REC
+    ST --> RAG & WF & TK & REC
+    RAG & WF & REC --> EMB
+    RAG & WF & REC --> CHR
+    RAG & WF & TK & REC --> SQL
+    WF --> PDF
+```
+
+### 9.2 Storage Design
+
+- **SQLite (`backend/data/app.db`, WAL mode + foreign keys, 17 tables):**
+  - *Documents & Workflow:* `documents`, `document_versions`, `chunks`, `ingest_jobs`, `audit_logs`
+  - *Support & Logs:* `tickets`, `ticket_events`, `chat_logs`
+  - *Students & Guidance:* `student_profiles`, `scholarships`, `saved_recommendations`, `faq_entries`, `checklist_templates`, `checklist_template_items`, `checklists`, `checklist_items`
+  - *Auth:* `users`
+- **ChromaDB (`backend/data/chroma/`, single collection `institutional_docs`):**
+  - Configured explicitly with `hnsw.space = "cosine"` and `embedding_function = None`.
+  - Startup guard refuses to start if `embed_model`, `embed_dim`, `embed_backend`, or distance space mismatches config.
+  - Every chunk carries metadata including `doc_id`, `version`, `filename`, `page`, `category`, `language`, `content_hash`, `chunk_hash`, `embed_model`, **`state` (`active` | `draft`)**, `published_at`, and `flagged`.
+
+### 9.3 Architectural Invariants
+
+- **Strict layer separation:** `app/core/*` never imports `fastapi` or `streamlit` (enforced by automated unit test).
+- **Single-writer safety:** Always run **1 worker** for ChromaDB `PersistentClient`.
+- **Default-deny security:** Every `/api/student/*` and `/api/admin/*` route requires an explicit role check (verified by automated 401/403 route tests).
+- **Fail-closed startup:** Checks embedding config, DB schema migrations, stale ingest jobs, and Chroma `state` metadata coverage before serving.
+
+---
+
+## 10. UI & System Wireframes
+
+### 10.1 Navigation & Layout (Common Shell)
+
+```text
++-----------------------------------------------------------------------------+
+| AI Student Assistance Platform   [Help Chat] [Track Ticket] [My Space]      |
+|                                  [Admin Docs*] [Catalog*] [Staff Tickets*]  |
++-----------------------------------------------------------------------------+
+  (* Streamlit pilot shows 6 top-level tabs; React SPA groups Staff/Admin.)
+```
+
+### 10.2 Student Help Chat Tab
+
+```text
++-----------------------------------------------------------------------------+
+| [i] Profile: lite (retrieval-only, no LLM). Shows verified Original text    |
+|     with filename, page, and publish date.                                  |
+|                                                                             |
+|  Language: [English (en) v]        Category filter: [all v]                 |
+|                                                                             |
+|  Try an example:                                                            |
+|  (Passing % & split?)  (न्यूनतम प्रतिशत अंक?)  (O grade SGPI?)              |
+|                                                                             |
+|  +-----------------------------------------------------------------------+  |
+|  | Ask a question in any language...                                     |  |
+|  +-----------------------------------------------------------------------+  |
+|  [ Ask ]                                                                    |
+|                                                                             |
+|  -- Result Card (High / Low Confidence / Refused / Sensitive Alert) ------  |
+|  | [!] If low confidence: "Not sure - please verify with staff."         |  |
+|  | [!] If sensitive: Red alert + EMERGENCY_CONTACT                       |  |
+|  |                                                                       |  |
+|  | +-------------------------------------------------------------------+ |  |
+|  | | syllabus.pdf - Page 3 (Published: 2026-12-20)   dist: 0.3412      | |  |
+|  | | Original text: | Course | Credits | Internal | External | ...     | |  |
+|  | +-------------------------------------------------------------------+ |  |
+|  |                                                                       |  |
+|  | Optional contact: [______________________]  [ Talk to staff ]         |  |
+|  | Helpful? [ Thumbs Up ] [ Thumbs Down ]                                |  |
+|  +-----------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------+
+```
+
+### 10.3 Track Ticket & Opt-In My Space
+
+```text
++----------------------------- Track Ticket ----------------------------------+
+|  Enter ticket code: [ TKT-ABCD-EFGH               ]  [ Track ]              |
+|                                                                             |
+|  TKT-ABCD-EFGH   [in_review]    Reason: low_confidence                      |
+|  Question: What is the practical exam passing rule?                         |
+|  Timeline:                                                                  |
+|   - student  (created)    : Ticket submitted                                |
+|   - staff    (reply)      : Please check Sem III-IV syllabus page 42.       |
++-----------------------------------------------------------------------------+
+
++--------------------------- My Space (Opt-in) -------------------------------+
+|  [ Overview ]   [ Recommendations ]   [ Checklists ]   [ My requests ]      |
+|  +-----------------+ +---------------------+ +---------------------------+  |
+|  | Open Requests 2 | | Active Checklists 1 | | Saved Scholarships 3      |  |
+|  +-----------------+ +---------------------+ +---------------------------+  |
+|  Verified Scholarship Card:                                                 |
+|   Merit Grant - Deadline: 2027-01-31 [Closes soon]                          |
+|   [ Save ]  [ Applied ]  [ Dismiss ]                                        |
+|  Checklist Card: Exam Form Checklist (2/4 - 50%)                            |
+|   [x] Check syllabus rules   [ ] Pay exam fee (Doc: Fee receipt)            |
++-----------------------------------------------------------------------------+
+```
+
+### 10.4 Admin Documents Tab (Draft / Canary / Publish / Rollback)
+
+```text
++----------------- Admin Documents (Password / Admin JWT) --------------------+
+|  Upload PDF (creates DRAFT version)                                         |
+|  [ Drop PDF or Browse... ]                                                  |
+|  Category: [general v]   Language: [en v]   Target: [(New document) v]      |
+|  [ Upload Draft ]                                                           |
+|                                                                             |
+|  Progress: [==============================] 100%  ready                     |
+|  Job abc123 · reused=95 · embedded=3 · canary_failed=0                      |
+|  [v] Recent ingest jobs (3)                                                 |
+|-----------------------------------------------------------------------------|
+|  6.9-N-B.Sc.-IT...pdf (doc_id) · general · active v1 · 98 chunks  [Delete]  |
+|   [v] v2 - draft (chunks=98, reused=95, embedded=3)                         |
+|       Change summary: added=[], changed=[2], removed=[], warnings=[]        |
+|       Canary gate: total=12, passed=11, failed=1, blocked=False             |
+|       Preview question: [______________________] [ Preview draft ]          |
+|       [ ] Override blocked canary  Reason: [_______________________]        |
+|       [ Publish Draft ]   [ Delete v2 ]                                     |
+|   [>] v1 - active   (Restore/Delete disabled on active)                     |
+|   [>] v0 - archived [ Restore v0 ]  [ Delete v0 ]                           |
++-----------------------------------------------------------------------------+
+```
+
+### 10.5 Staff Tickets & Admin Catalog
+
+```text
++----------------------------- Staff Tickets ---------------------------------+
+|  Filters: Status [all v]   Priority: SENSITIVE first, then aged tickets     |
+|  +-----------------------------------------------------------------------+  |
+|  | [RED] SENSITIVE · TKT-9X1P · [open] · [!] Aged (3.2d)                 |  |
+|  | Question: ...   Assignee: [__________]                                |  |
+|  | Reply: [____________________________________]                         |  |
+|  | [ Post Reply ]  [ Mark In Review ]  [ Resolve ]                       |  |
+|  +-----------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------+
+
++-------------------- Admin FAQ, Scholarships & Templates --------------------+
+|  [ Verified FAQs ]   [ Scholarships ]   [ Checklist Templates ]             |
+|  - Add/verify/toggle/delete FAQs (indexed to Chroma only when verified)     |
+|  - Add/verify scholarships (visible to students only when verified)         |
+|  - Create checklist templates (Task | Required Document per line)           |
++-----------------------------------------------------------------------------+
+```
+
+### 10.6 Deployment Topology Wireframe
+
+```text
+  Laptop Pilot (Offline, Single Windows PC)
+  +--------------------------------------------------------------------+
+  | Browser -> Streamlit (1 process) -> app/core -> SQLite + ChromaDB  |
+  |                                              -> data/uploads/*.pdf |
+  | Nightly: scripts/backup.ps1  --->  External Drive                  |
+  +--------------------------------------------------------------------+
+
+  Campus Server Stage (docker-compose.yml)
+  +--------------------------------------------------------------------+
+  | Browser --HTTPS--> Nginx (static React SPA + /api reverse proxy)   |
+  |                        |                                           |
+  |                        v                                           |
+  |                   Uvicorn (--workers 1) / FastAPI                  |
+  |                        |                                           |
+  |                        +--> SQLite (WAL)  +  ChromaDB  +  PDFs     |
+  +--------------------------------------------------------------------+
+```
+
+---
+
+## 11. Setup Instructions
+
+### 11.1 Prerequisites
+- **Python 3.11+** (tested with `3.12.13`)
+- **Node.js 18+ / npm** (for the React + Vite frontend)
+- *(Optional)* A **Google AI Studio Gemini API key** in `backend/.env` if enabling grounded natural-language summaries (`PROFILE=lite_plus`). Default `PROFILE=lite` runs fully offline with retrieval-only verified passages.
+
+### 11.2 First-Time Setup (run once)
+
+```powershell
+# 1. Backend virtual environment & dependencies
+Set-Location "d:\projects\hack vision\student-assist\backend"
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env          # edit ADMIN_PASSWORD, JWT_SECRET, EMERGENCY_CONTACT, etc.
+
+# 2. Frontend dependencies
+Set-Location "d:\projects\hack vision\student-assist\frontend"
+npm install
+```
+
+> **Never commit `backend/.env` or `backend/tests/sample_pdfs/*.pdf`** — both are git-ignored.
+
+### 11.3 Start the Application Locally (2 PowerShell Terminals)
+
+**Terminal 1 — FastAPI Backend** *(always keep `--workers 1` for ChromaDB safety)*:
+```powershell
+Set-Location "d:\projects\hack vision\student-assist\backend"
+.\.venv\Scripts\Activate.ps1
+$env:HF_HUB_OFFLINE = "1"
+uvicorn app.api.server:get_app --factory --host 127.0.0.1 --port 8000 --workers 1 --reload
+```
+
+**Terminal 2 — React Web App** *(proxies `/api` to port `8000`)*:
+```powershell
+Set-Location "d:\projects\hack vision\student-assist\frontend"
+npm run dev
+```
+
+### 11.4 Open in Browser
+- **Web App:** http://localhost:5173
+- **API Docs (Swagger):** http://127.0.0.1:8000/docs
+
+### 11.5 Useful Maintenance & Verification Commands
 
 ```powershell
 Set-Location "d:\projects\hack vision\student-assist\backend"
 .\.venv\Scripts\Activate.ps1
-Copy-Item .env.example .env          # first time only
 $env:HF_HUB_OFFLINE = "1"
 
-# 1. Startup guard check
+# Startup guard check (SQLite migrations, Chroma metadata, stale job recovery)
 python -m app.main
 
-# 2. Run all unit & integration tests (69 passing)
+# Run all unit & integration tests (81 passing)
 python -m pytest -v
 
-# 3. Laptop pilot UI (Streamlit, single process)
-streamlit run ..\sprint_ui\streamlit_app.py --browser.gatherUsageStats false
-
-# 4. Server-stage FastAPI (MUST use --workers 1)
+# Production-style FastAPI server (drop --reload; keep --workers 1)
 uvicorn app.api.server:get_app --factory --host 127.0.0.1 --port 8000 --workers 1
 
-# 5. Rebuild Chroma index after changing EMBED_MODEL / EMBED_DIM
+# Optional laptop pilot UI (Streamlit, single process)
+streamlit run ..\sprint_ui\streamlit_app.py --browser.gatherUsageStats false
+
+# Rebuild Chroma index after switching EMBED_MODEL / EMBED_DIM
 python -m scripts.rebuild_index
 
-# 6. Nightly WAL-safe backup (to external disk) & restore
+# Production build of React frontend
+Set-Location "..\frontend"
+npm run build
+
+# WAL-safe backup & restore (run from backend/)
+Set-Location "..\backend"
 .\scripts\backup.ps1 -BackupRoot "E:\student_assist_backups"
 .\scripts\backup.ps1 -RestoreFrom "E:\student_assist_backups\<timestamp>"
 ```
-
-## Deployment Notes
-
-- **Laptop pilot:** Run natively on Windows (no Docker or Ollama required), plugged in, sleep disabled, nightly `scripts/backup.ps1` to an external disk. Backup + restore was **tested** on live SQLite WAL + ChromaDB cosine vectors (`BEFORE_BACKUP: vectors=1 space=cosine` → `AFTER_RESTORE: doc=rules.pdf vectors=1 space=cosine`).
-- **Server stage (`docker-compose.yml`):** *Unverified on this laptop (no Docker required/run here).* Requires a dedicated always-on machine; measured runtime footprint on CPU with `e5-small` is ~1.45 GB peak RSS (`~2.19 GB` with `bge-m3`), plus OS/Nginx/DB overhead.
-
-## Go-Live Checklist
-
-- [ ] Set strong unique `ADMIN_PASSWORD` and persistent random `JWT_SECRET` in `.env` (never commit `.env`).
-- [ ] Configure `EMERGENCY_CONTACT` for harassment/ragging/mental-health/fee-dispute escalation alerts.
-- [ ] Set `CORS_ORIGINS` strictly to your institutional frontend origin(s).
-- [ ] Re-run `scripts/eval_retrieval.py` on your real institutional PDFs and update `MAX_DISTANCE` from data.
-- [ ] Confirm `uvicorn` / Docker runs with **`--workers 1`**.
-- [ ] Schedule nightly `scripts/backup.ps1` to an external disk and verify one restore periodically.
-- [ ] Verify HTTPS termination in front of Nginx/Uvicorn if exposed beyond a trusted campus LAN.
-- [ ] Review `scanned_pages` and `flagged_chunk_ids` after every admin PDF upload.
-- [ ] Keep `PROFILE=lite` and `LLM_BACKEND=none` unless an optional local LLM passes `scripts/benchmark_llm.py` within `LLM_RAM_BUDGET_GB`.
