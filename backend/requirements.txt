@@ -1,0 +1,22 @@
+# AI Student Assistance Platform — Backend Dependencies (Milestone 7 pinned)
+# Python 3.12.13 (Windows x86_64). Install in backend/.venv.
+# For CPU-only PyTorch, install torch first from:
+#   https://download.pytorch.org/whl/cpu
+# chromadb, sqlalchemy, and pydantic kept pinned at Milestone 1 versions.
+
+argon2-cffi==25.1.0
+chromadb==1.5.9
+fastapi==0.168.3
+langchain-text-splitters==1.2.0
+psutil==7.2.2
+pydantic==2.14.4
+pydantic-settings==2.16.4
+pyjwt==2.15.1
+pypdf==7.4.2
+pytest==9.2.0
+python-dotenv==1.2.4
+sentence-transformers==6.3.0
+sqlalchemy==2.1.10
+streamlit==1.68.0
+torch==2.16.0+cpu
+uvicorn==0.58.0

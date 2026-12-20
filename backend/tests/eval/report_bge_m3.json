@@ -1,0 +1,53 @@
+{
+  "model_name": "BAAI/bge-m3",
+  "dimension": 1024,
+  "total_queries": 62,
+  "in_scope_queries": 52,
+  "oos_queries": 10,
+  "ingest_chunks": 43,
+  "scanned_pages": [
+    4,
+    5,
+    17,
+    18,
+    29,
+    30,
+    33
+  ],
+  "load_time_s": 13.53,
+  "ingest_time_s": 22.19,
+  "p50_latency_ms": 184.77,
+  "p95_latency_ms": 200.51,
+  "baseline_rss_mb": 112.1,
+  "peak_rss_mb": 2029.2,
+  "ram_delta_mb": 1917.1,
+  "hit_at_1": 0.6346,
+  "hit_at_5": 0.9231,
+  "hit_at_5_by_lang": {
+    "en": 1.0,
+    "hi": 0.9,
+    "hinglish": 1.0,
+    "mixed": 0.9,
+    "mr": 0.8
+  },
+  "in_scope_dist_summary": {
+    "min": 0.2978,
+    "p50": 0.391,
+    "p90": 0.485,
+    "max": 0.5665
+  },
+  "oos_dist_summary": {
+    "min": 0.4599,
+    "p50": 0.5612,
+    "p90": 0.6215,
+    "max": 0.6317
+  },
+  "recommended_max_distance": 0.5054,
+  "threshold_metrics": {
+    "max_distance": 0.5054,
+    "in_scope_recall": 0.9423,
+    "in_scope_hit5_at_threshold": 0.8654,
+    "oos_refusal_rate": 0.9,
+    "balanced_accuracy": 0.9212
+  }
+}

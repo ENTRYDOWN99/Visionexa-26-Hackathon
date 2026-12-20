@@ -1,0 +1,32 @@
+# Server-stage Docker Compose configuration (Milestone 8).
+# The laptop pilot runs natively on Windows without Docker.
+# NOTE: backend MUST run with exactly 1 worker for ChromaDB PersistentClient safety.
+
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - ./backend/.env
+    volumes:
+      - app_data:/app/data
+      - hf_cache:/root/.cache/huggingface
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  app_data:
+  hf_cache:

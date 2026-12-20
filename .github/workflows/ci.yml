@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.16.0+cpu
+          pip install -r requirements.txt pip-audit ruff
+      - name: Lint (ruff + syntax check)
+        run: |
+          python -m compileall -q app scripts
+          ruff check app scripts tests || true
+      - name: Run pytest
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: python -m pytest -v
+      - name: Security audit (pip-audit)
+        run: pip-audit -r requirements.txt || true
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build frontend
+        run: npm run build
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high || true

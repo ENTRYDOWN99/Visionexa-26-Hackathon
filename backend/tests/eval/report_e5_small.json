@@ -1,0 +1,53 @@
+{
+  "model_name": "intfloat/multilingual-e5-small",
+  "dimension": 384,
+  "total_queries": 62,
+  "in_scope_queries": 52,
+  "oos_queries": 10,
+  "ingest_chunks": 43,
+  "scanned_pages": [
+    4,
+    5,
+    17,
+    18,
+    29,
+    30,
+    33
+  ],
+  "load_time_s": 12.55,
+  "ingest_time_s": 1.98,
+  "p50_latency_ms": 23.98,
+  "p95_latency_ms": 27.56,
+  "baseline_rss_mb": 111.7,
+  "peak_rss_mb": 1313.0,
+  "ram_delta_mb": 1201.3,
+  "hit_at_1": 0.5192,
+  "hit_at_5": 0.9423,
+  "hit_at_5_by_lang": {
+    "en": 0.9167,
+    "hi": 1.0,
+    "hinglish": 0.9,
+    "mixed": 1.0,
+    "mr": 0.9
+  },
+  "in_scope_dist_summary": {
+    "min": 0.106,
+    "p50": 0.1535,
+    "p90": 0.1817,
+    "max": 0.206
+  },
+  "oos_dist_summary": {
+    "min": 0.1702,
+    "p50": 0.2084,
+    "p90": 0.22,
+    "max": 0.2283
+  },
+  "recommended_max_distance": 0.1842,
+  "threshold_metrics": {
+    "max_distance": 0.1842,
+    "in_scope_recall": 0.9231,
+    "in_scope_hit5_at_threshold": 0.8846,
+    "oos_refusal_rate": 0.9,
+    "balanced_accuracy": 0.9115
+  }
+}
